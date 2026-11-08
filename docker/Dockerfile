@@ -78,7 +78,7 @@ RUN git clone --depth 1 --branch v0.3.1 \
 RUN pip install --no-cache-dir torch==2.4.1 torchvision==0.19.1 \
       --index-url https://download.pytorch.org/whl/cu121 \
     && pip install --no-cache-dir \
-       "numpy<2" "ultralytics==8.3.*" openai "hydra-core>=1.3" omegaconf \
+       "numpy<2" "ultralytics==8.4.202" openai "hydra-core>=1.3" omegaconf \
        scipy scikit-image scikit-learn "opencv-python==4.10.0.84" \
        pytest pytest-timeout imageio matplotlib pillow pyyaml tqdm anthropic \
        "rerun-sdk"

@@ -1,0 +1,27 @@
+# @package _global_
+#
+# `mfv2_osg_landing_vet_live` with the proposal stage's size band widened: a region may cover
+# up to 10% of the frame (`region_proposal.max_area_frac`), not 2%.
+#
+# Why: the band's ceiling is there to keep the furniture out, but at an arrival the object
+# itself is that large. 1280x960 x 2% is 24.6k px; the final arm's own tin can track was
+# 44k px at close range, and of its 104 STOPs on an unmoved target, 72 were taken on a prior
+# track never seen live -- the stage had run and not admitted it. Offline, on 722 Benchmark v2
+# frames with ground-truth masks (`scripts/bench_perception.py`, outputs/perception_bench):
+#
+#   proposal stage alone        2%: recall 69.6% (<= 1.5 m 71.1%)   10%: 77.5% (81.9%)
+#   region in the band            90.1%                                98.8%
+#   precision / false alarm       40.3% / 7.5%                         42.8% / 7.7%
+#   with YOLOE-11L before it      84.2% (90.1%)                        86.9% (93.8%)
+#   blue plastic pitcher <=1.5 m  11/47                                43/47
+#
+# at +32 ms a keyframe for the extra crops (49 -> 81 ms, RTX 4090). The ranking, the
+# threshold and the commit gates for proposal-only tracks are unchanged.
+#
+#   bash scripts/run_mfv2.sh osg_vet_live_band10 <seed>
+defaults:
+  - mfv2_osg_landing_vet_live
+  - _self_
+
+region_proposal:
+  max_area_frac: 0.10

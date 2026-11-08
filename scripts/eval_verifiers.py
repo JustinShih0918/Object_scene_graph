@@ -78,10 +78,10 @@ def read_rgb(path: Path) -> np.ndarray:
 # ------------------------------------------------------------------ verifiers
 
 def clip_margins(rows: List[dict], root: Path, background: List[str],
-                 queries: List[str]) -> None:
+                 queries: List[str], backbone: str = "mobileclip_s2") -> None:
     from osg.perception.feature_encoder import FeatureEncoder
 
-    encoder = FeatureEncoder(backbone="mobileclip_s2", device="cuda")
+    encoder = FeatureEncoder(backbone=backbone, device="cuda")
     from osg.agent.stop_gate import background_for, generic_confusers
     from osg.core.config.detector import DEFAULT_VOCABULARY
 
@@ -265,6 +265,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--max-range", type=float, default=1e9,
                     help="drop detections further than this before anything else")
     ap.add_argument("--no-clip", action="store_true")
+    ap.add_argument("--backbone", default="mobileclip_s2",
+                    help="the clip_* rows' encoder (osg.perception.feature_encoder.BACKBONES)")
     ap.add_argument("--no-vlm", action="store_true")
     ap.add_argument("--vlm-model", action="append", default=[],
                     help="repeatable; default the preset's verification.vlm_model")
@@ -289,7 +291,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rows = [r for r in load(args.set_dir) if r["range_m"] <= args.max_range]
     queries = sorted({r["label"] for r in rows})
     if not args.no_clip:
-        clip_margins(rows, args.set_dir, background, queries)
+        clip_margins(rows, args.set_dir, background, queries, args.backbone)
     vlm_keys: List[str] = []
     if not args.no_vlm:
         near = [r for r in rows if r["range_m"] <= args.vlm_max_range]

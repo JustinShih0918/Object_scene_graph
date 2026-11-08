@@ -38,15 +38,19 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-BACKBONES = ("vitb32", "mobileclip_s2")
+BACKBONES = ("vitb32", "mobileclip_s2", "mobileclip2_s2", "mobileclip2_s4")
 
-# open_clip's model name and pretrained tag per backbone. MobileCLIP-S2 resolves
-# through the HuggingFace cache (HF_HUB_OFFLINE=1 works once it is populated);
-# ViT-B-32 is loaded from the staged checkpoint file, because the nav container
-# has no outbound network.
+# open_clip's model name and pretrained tag per backbone. The MobileCLIP models
+# resolve through the HuggingFace cache (HF_HUB_OFFLINE=1 works once it is
+# populated); ViT-B-32 is loaded from the staged checkpoint file, because the nav
+# container has no outbound network. MobileCLIP2 (TMLR 2025, open_clip >= 3.1) is
+# the same family retrained: -S2 is MobileCLIP-S2's size, -S4 matches
+# SigLIP-SO400M/14 zero-shot at half its parameters.
 _OPEN_CLIP = {
     "vitb32": ("ViT-B-32", None),
     "mobileclip_s2": ("MobileCLIP-S2", "datacompdr"),
+    "mobileclip2_s2": ("MobileCLIP2-S2", "dfndr2b"),
+    "mobileclip2_s4": ("MobileCLIP2-S4", "dfndr2b"),
 }
 
 
@@ -170,9 +174,10 @@ class FeatureEncoder:
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
             name, pretrained=pretrained
         )
-        if backbone == "mobileclip_s2":
+        if backbone.startswith("mobileclip"):
             # Fuses the reparameterisable branches; DualMap does the same
             # (utils/object_detector.py:161-164) and inference differs without it.
+            # Apple's MobileCLIP2 release reparameterises the same way.
             self.model = _reparameterize(self.model)
         self.model = self.model.to(self.device).eval()
         self.tokenizer = open_clip.get_tokenizer(name)

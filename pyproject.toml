@@ -22,7 +22,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-timeout"]
-models = ["ultralytics==8.3.*"]
+# 8.4.202: YOLOE-11L's detect() 44 -> 13 ms on an RTX 4090 at imgsz 1280, same weights
+# (scripts/bench_perception.py, 722 Benchmark v2 frames); recall 68.3 -> 66.6% at the arm's
+# thresholds, so runs before and after the upgrade are not bit-comparable.
+models = ["ultralytics==8.4.202"]
 # The region proposer of `osg_unified_pipeline` (on by default there, and the
 # arm every cross-anchor run since v2 was measured with: ~14k proposals and 15
 # admissions an episode). `feature_encoder.py` imports `open_clip` and

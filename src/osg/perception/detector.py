@@ -16,6 +16,21 @@ from ..core.labels import normalize_label
 from ..core.types import Detection
 
 
+def precision_kwargs(half: bool) -> Dict[str, object]:
+    """The predict() argument that asks for FP16 on this ultralytics.
+
+    8.4 folded `half` into `quantize` (16 = FP16, None = FP32: `cfg._handle_deprecation`
+    maps one onto the other exactly) and logs a deprecation warning on every predict()
+    still given `half` -- thousands of lines an episode. 8.3 knows only `half`. Same
+    precision either way; this only picks the spelling the installed release accepts.
+    """
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    if "quantize" in DEFAULT_CFG_DICT:
+        return {"quantize": 16 if half else None}
+    return {"half": bool(half)}
+
+
 class Detector(ABC):
     @abstractmethod
     def set_vocabulary(self, classes: List[str]) -> None: ...
@@ -117,10 +132,10 @@ class YoloeDetector(Detector):
             rgb[..., ::-1],  # ultralytics expects BGR ndarray
             conf=self._floor_conf(),
             imgsz=self.imgsz,
-            half=self.half,
             device=self.device,
             verbose=False,
             project="/tmp/yolo_runs",  # keep ultralytics' save_dir out of the repo
+            **precision_kwargs(self.half),
         )
         out: List[Detection] = []
         r = results[0]
@@ -244,10 +259,10 @@ class YoloDetector(Detector):
             rgb[..., ::-1],
             conf=self._floor_conf(),
             imgsz=self.imgsz,
-            half=self.half,
             device=self.device,
             verbose=False,
             project="/tmp/yolo_runs",
+            **precision_kwargs(self.half),
         )
         out: List[Detection] = []
         r = results[0]

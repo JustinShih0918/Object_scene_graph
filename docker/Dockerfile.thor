@@ -143,7 +143,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         numpy scipy scikit-learn scikit-image \
         opencv-python-headless "hydra-core>=1.3" omegaconf "openai>=1.30" \
         imageio matplotlib pillow pyyaml tqdm requests \
-        "ultralytics==8.3.*" pytest pytest-timeout
+        "ultralytics==8.4.202" pytest pytest-timeout
 
 # region_proposal.enabled -- on in every unified preset, and inherited by the
 # Stretch ones -- encodes crops with MobileCLIP-S2 through open_clip, so a run
