@@ -8,7 +8,14 @@ png_depth_scale 1000, the release's own 1200x680 intrinsics). The images are lin
 re-encoded -- a PNG under a .jpg name is read by its content -- so ConceptGraphs sees the very
 frames DualMap was built from, and its objects come out in the release's world frame.
 
+Benchmark v2's sequences (`render_pass1_v2.py`, `--root`) are laid out the same way, with pass 1's
+camera (dataconfig `benchv2.yaml`). `--stride N` keeps the walk frames whose pass-1 step is a
+multiple of N and every tour view (`frames.jsonl`); ConceptGraphs then runs at stride 1, since its
+own stride would drop the tour views with the rest.
+
     python export_sequence.py --scene 00829-QaLdnwvtxbs --out <root>
+    python export_sequence.py --root outputs/baselines/v2/sequences --scene 00800-TEEsavR23oF \\
+        --stride 5 --out outputs/baselines/v2/conceptgraphs/data
 """
 from __future__ import annotations
 
@@ -26,28 +33,37 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", required=True)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--root", type=Path, default=RELEASE, help="sequences root (default: the DualMap release)")
+    ap.add_argument("--stride", type=int, default=1,
+                    help="keep walk frames at pass-1 steps that are multiples of this, and every tour view "
+                         "(needs the sequence's frames.jsonl)")
     args = ap.parse_args()
 
-    src = RELEASE / args.scene
+    src = args.root / args.scene
     rgb = sorted((src / "rgb").glob("*.png"))
     depth = sorted((src / "depth").glob("*.png"))
     poses = np.loadtxt(src / "pose.txt")
     if not (len(rgb) == len(depth) == len(poses)):
         raise SystemExit(f"{args.scene}: {len(rgb)} rgb, {len(depth)} depth, {len(poses)} poses")
+    keep = list(range(len(rgb)))
+    if args.stride > 1:
+        frames = [json.loads(line) for line in (src / "frames.jsonl").open()]
+        keep = [f["i"] for f in frames if f["kind"] != "walk" or f["step"] % args.stride == 0]
     dst = args.out / args.scene
     (dst / "results").mkdir(parents=True, exist_ok=True)
-    for i, (r, d) in enumerate(zip(rgb, depth)):
+    for i, k in enumerate(keep):
+        r, d = rgb[k], depth[k]
         if r.name != d.name:
             raise SystemExit(f"rgb {r.name} and depth {d.name} out of step")
         for name, f in ((f"frame{i:06d}.jpg", r), (f"depth{i:06d}.png", d)):
             link = dst / "results" / name
             if not link.exists():
-                link.symlink_to(f)
+                link.symlink_to(f.resolve())
     with open(dst / "traj.txt", "w") as fh:
-        for row in poses:
-            fh.write(" ".join(f"{v:.9g}" for v in row[1:]) + "\n")
+        for k in keep:
+            fh.write(" ".join(f"{v:.9g}" for v in poses[k][1:]) + "\n")
     (dst / "camera_intrinsics.json").write_text((src / "camera_intrinsics.json").read_text())
-    print(f"{args.scene}: {len(rgb)} frames -> {dst}")
+    print(f"{args.scene}: {len(keep)} of {len(rgb)} frames -> {dst}")
 
 
 if __name__ == "__main__":

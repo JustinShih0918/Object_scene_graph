@@ -11,6 +11,12 @@ Object centres and sizes are the axis-aligned box of each object's point cloud, 
 HOV-SG's (Habitat's, y up) world back to the release's (z up) -- the inverse of export_sequence.py.
 
 Writes the shared `rankings.json` (scripts/baselines/khronos/query_map.py).
+`--flat` ranks every 3D mask of the feature map instead of the graph's objects -- the same
+features before `segment_objects` drops the masks outside every floor it segmented: a diagnostic
+that separates HOV-SG's floor segmentation from its recognition, not a HOV-SG row.
+
+`--queries-from` asks a Benchmark v2 sequence's object labels instead (its `objects.json`,
+render_pass1_v2.py); the centres are then in that sequence's `pose.txt` frame, z up, the same way.
 
     python query_graph.py --graph <save>/hm3dsem/<scene>/graph --scene <scene> --out <dir>/rankings.json
 """
@@ -38,6 +44,13 @@ def main() -> None:
     ap.add_argument("--graph", required=True, type=Path, help="HOV-SG's <save_path>/graph")
     ap.add_argument("--scene", required=True)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--queries-from", type=Path,
+                    help="a sequence's objects.json (render_pass1_v2.py): its labels are the queries, "
+                         "in place of the DualMap release's")
+    ap.add_argument("--flat", action="store_true",
+                    help="rank every 3D mask of the feature map (<save>/objects, mask_feats.pt) instead of the "
+                         "graph's objects: the same features, before segment_objects keeps only the masks "
+                         "inside a segmented floor -- a diagnostic, not HOV-SG")
     ap.add_argument("--clip-checkpoint", type=Path, default=HOVSG_ROOT / "checkpoints/laion2b_s32b_b79k.bin")
     args = ap.parse_args()
 
@@ -49,7 +62,7 @@ def main() -> None:
     graph = Graph(cfg)  # no `pipeline` key: query mode, CLIP only
     graph.load_graph(str(args.graph))
     objects = []
-    for obj in graph.objects:
+    for obj in ([] if args.flat else graph.objects):
         if obj.embedding is None or obj.pcd.is_empty():
             continue
         box = obj.pcd.get_axis_aligned_bounding_box()
@@ -61,9 +74,30 @@ def main() -> None:
             # As stored: query_object ranks by the plain dot product, not the cosine.
             "feature": np.asarray(obj.embedding, dtype=np.float64).reshape(-1),
         })
+    if args.flat:
+        import open3d as o3d
+        import torch
+
+        save = args.graph.parent
+        feats = torch.load(save / "mask_feats.pt").numpy()
+        files = sorted((save / "objects").glob("pcd_*.ply"), key=lambda p: int(p.stem.split("_")[1]))
+        if len(files) != len(feats):
+            raise SystemExit(f"{save}: {len(files)} mask clouds, {len(feats)} mask features")
+        for i, f in enumerate(files):
+            pcd = o3d.io.read_point_cloud(str(f))
+            if pcd.is_empty() or not np.any(feats[i]):
+                continue
+            box = pcd.get_axis_aligned_bounding_box()
+            ext = box.get_extent()
+            objects.append({"uid": f"mask{i}", "center": hab_to_sys(box.get_center()),
+                            "dimensions": [float(ext[0]), float(ext[2]), float(ext[1])],
+                            "feature": np.asarray(feats[i], dtype=np.float64).reshape(-1)})
     if not objects:
         raise SystemExit(f"{args.graph}: no objects with an embedding")
-    queries = list(dict.fromkeys([*STATIC_QUERIES[args.scene], *TARGETS[args.scene]]))
+    if args.queries_from:
+        queries = list(dict.fromkeys(o["label"] for o in json.loads(args.queries_from.read_text())))
+    else:
+        queries = list(dict.fromkeys([*STATIC_QUERIES[args.scene], *TARGETS[args.scene]]))
     text = get_text_feats_multiple_templates(queries, graph.clip_model, graph.clip_feat_dim)
     text = np.asarray(text, dtype=np.float64)
     scores = np.stack([o["feature"] for o in objects]) @ text.T
@@ -73,7 +107,7 @@ def main() -> None:
         rankings[query] = [[objects[i]["uid"], round(float(scores[i, j]), 6)] for i in order]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({
-        "method": "hovsg",
+        "method": "hovsg-flat" if args.flat else "hovsg",
         "scene": args.scene,
         "map": str(args.graph.resolve()),
         "encoder": "HOV-SG open_clip ViT-H-14 laion2b_s32b_b79k, get_text_feats_multiple_templates",

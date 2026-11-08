@@ -121,6 +121,28 @@ def check_equivalence(n=300, seed=0, spread=3.0):
     return screened, int(np.count_nonzero(ref))
 
 
+def overlap_ratio_kdtree(tree1, tree2, radius):
+    """find_overlapping_ratio_faiss by k-d trees: the larger of the two fractions of points whose
+    nearest neighbour in the other cloud is closer than `radius`.
+
+    FAISS's IndexFlatL2 is an exact brute-force search, n1 x n2 distances per pair, which is what
+    the merge spends its time on once the walls and floors have grown into masks of 10^5 points. The
+    trees give the same nearest neighbours; the distances are computed in float64 from the same
+    float32 points instead of in float32, so a point within rounding of the radius can count
+    differently (`verify_on_frames(..., method="kdtree")` measures whether any mask changes).
+    """
+    n1, n2 = tree1.n, tree2.n
+    if n1 == 0 or n2 == 0:
+        return 0
+    r2 = np.float32(radius ** 2)  # FAISS's D (float32) < radius**2, compared in float32
+    bound = float(radius) * 1.001 + 1e-9  # prune only well past the radius
+    d1, _ = tree2.query(tree1.data, k=1, distance_upper_bound=bound, workers=-1)
+    d2, _ = tree1.query(tree2.data, k=1, distance_upper_bound=bound, workers=-1)
+    c1 = int(np.sum((d1 * d1).astype(np.float32) < r2))
+    c2 = int(np.sum((d2 * d2).astype(np.float32) < r2))
+    return np.max([c1 / n1, c2 / n2])
+
+
 class MergeCache:
     """Results of HOV-SG's two expensive pure functions, keyed by the content of their inputs.
 
@@ -131,10 +153,26 @@ class MergeCache:
     output. Entries not used in the latest call are dropped.
     """
 
-    def __init__(self):
+    def __init__(self, method: str = "faiss"):
         self.overlap, self.denoise = {}, {}
         self._overlap_used, self._denoise_used = set(), set()
         self.hits = self.misses = 0
+        # "faiss": HOV-SG's find_overlapping_ratio_faiss. "kdtree": the same nearest-neighbour count
+        # by scipy's cKDTree (`overlap_ratio_kdtree`), each mask's tree kept while it is unchanged.
+        self.method = method
+        self.trees, self._trees_used = {}, set()
+        # Content keys of the clouds a call returns, so the next call does not hash them again:
+        # id -> (cloud, key), the cloud held so the id cannot be reused while the entry stands.
+        self._known = {}
+
+    def _tree(self, key, pcd):
+        from scipy.spatial import cKDTree
+
+        self._trees_used.add(key)
+        if key not in self.trees:
+            # FAISS is handed float32 points; so is the tree (held as float64, as cKDTree computes)
+            self.trees[key] = cKDTree(np.asarray(pcd.points).astype(np.float32).astype(np.float64))
+        return self.trees[key]
 
     @staticmethod
     def key(pcd):
@@ -149,6 +187,19 @@ class MergeCache:
         h.update(c.tobytes())
         return h.digest()
 
+    def key_of(self, pcd):
+        """`key(pcd)`, read back for a cloud this cache made or has already hashed."""
+        hit = self._known.get(id(pcd))
+        if hit is not None and hit[0] is pcd:
+            return hit[1]
+        k = self.key(pcd)
+        self._known[id(pcd)] = (pcd, k)
+        return k
+
+    def retain(self, clouds):
+        """Forget the keys of every cloud but these (the masks the next call starts from)."""
+        self._known = {id(c): self._known[id(c)] for c in clouds if id(c) in self._known}
+
     def overlap_ratio(self, ki, kj, a, b, radius):
         from hovsg.utils.graph_utils import find_overlapping_ratio_faiss
 
@@ -158,32 +209,39 @@ class MergeCache:
             self.hits += 1
             return self.overlap[k]
         self.misses += 1
-        v = self.overlap[k] = find_overlapping_ratio_faiss(a, b, radius=radius)
+        if self.method == "kdtree":
+            v = self.overlap[k] = overlap_ratio_kdtree(self._tree(ki, a), self._tree(kj, b), radius)
+        else:
+            v = self.overlap[k] = find_overlapping_ratio_faiss(a, b, radius=radius)
         return v
 
-    def denoised(self, pcd, eps, min_points):
+    def denoised(self, pcd, eps, min_points, key=None):
+        """pcd_denoise_dbscan(pcd), from the cache when `pcd` (its content key `key`, if known) was
+        denoised before. The output's own content key is kept with it, hashed once."""
         import open3d as o3d
         from hovsg.utils.graph_utils import pcd_denoise_dbscan
 
-        k = (self.key(pcd), eps, min_points)
+        k = (self.key(pcd) if key is None else key, eps, min_points)
         self._denoise_used.add(k)
         if k not in self.denoise:
             self.misses += 1
             out = pcd_denoise_dbscan(pcd, eps=eps, min_points=min_points)
-            self.denoise[k] = (np.asarray(out.points).copy(), np.asarray(out.colors).copy())
+            self.denoise[k] = (np.asarray(out.points).copy(), np.asarray(out.colors).copy(), self.key(out))
         else:
             self.hits += 1
-        points, colors = self.denoise[k]
+        points, colors, out_key = self.denoise[k]
         out = o3d.geometry.PointCloud()
         out.points = o3d.utility.Vector3dVector(points)
         if len(colors):
             out.colors = o3d.utility.Vector3dVector(colors)
+        self._known[id(out)] = (out, out_key)
         return out
 
     def end_call(self):
         self.overlap = {k: v for k, v in self.overlap.items() if k in self._overlap_used}
         self.denoise = {k: v for k, v in self.denoise.items() if k in self._denoise_used}
-        self._overlap_used, self._denoise_used = set(), set()
+        self.trees = {k: v for k, v in self.trees.items() if k in self._trees_used}
+        self._overlap_used, self._denoise_used, self._trees_used = set(), set(), set()
 
 
 def merge_3d_masks_cached(mask_list, cache, overlap_threshold=0.5, radius=0.02, iou_thresh=0.05):
@@ -194,7 +252,7 @@ def merge_3d_masks_cached(mask_list, cache, overlap_threshold=0.5, radius=0.02, 
     n = len(mask_list)
     overlap_matrix = np.zeros((n, n))
     if n:
-        keys = [cache.key(m) for m in mask_list]
+        keys = [cache.key_of(m) for m in mask_list]
         mins, maxs = _bounds(mask_list)
         for i in range(n - 1):
             for k in np.nonzero(_row_iou(mins, maxs, i) > iou_thresh)[0]:
@@ -212,8 +270,10 @@ def merge_3d_masks_cached(mask_list, cache, overlap_threshold=0.5, radius=0.02, 
         pcd = o3d.geometry.PointCloud(mask_list[indices[0]])
         for i in indices[1:]:
             pcd += mask_list[i]
-        merged.append(cache.denoised(pcd, 0.1, 10))
+        # a lone mask's copy has the mask's content, so its key; a concatenation is hashed
+        merged.append(cache.denoised(pcd, 0.1, 10, key=keys[indices[0]] if len(indices) == 1 else None))
     cache.end_call()
+    cache.retain(merged)
     return merged
 
 
@@ -227,6 +287,24 @@ def seq_merge_cached(frames_pcd, th, down_size, proxy_th, cache=None):
         global_masks = merge_3d_masks_cached(global_masks + frames_pcd[i], cache, overlap_threshold=th,
                                              radius=down_size, iou_thresh=proxy_th)
     return merge_3d_masks_cached(global_masks, cache, overlap_threshold=th, radius=down_size, iou_thresh=proxy_th)
+
+
+def profile_on_frames(path, frames=200, th=0.75, down_size=0.02, proxy_th=0.05, top=25):
+    """Where seq_merge_cached spends its time on the first `frames` dumped frames (cProfile)."""
+    import cProfile
+    import pstats
+    import time
+
+    data = load_frames(path)[:frames]
+    cache = MergeCache()
+    prof = cProfile.Profile()
+    t0 = time.time()
+    prof.enable()
+    out = seq_merge_cached(data, th, down_size, proxy_th, cache)
+    prof.disable()
+    print(f"{frames} frames: {time.time() - t0:.1f} s, {len(out)} masks, "
+          f"{sum(len(m.points) for m in out)} points; cache hits {cache.hits}, misses {cache.misses}")
+    pstats.Stats(prof).sort_stats("tottime").print_stats(top)
 
 
 def same_masks(a, b):
@@ -282,12 +360,69 @@ def load_frames(path):
     return out
 
 
+def frames_key(frames_pcd):
+    """One content key over every frame's masks, in order: what a stored merge was computed from."""
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=16)
+    h.update(np.int64(len(frames_pcd)).tobytes())
+    for frame in frames_pcd:
+        h.update(np.int64(len(frame)).tobytes())
+        for m in frame:
+            h.update(MergeCache.key(m))
+    return h.hexdigest()
+
+
+def save_merge(path, masks, key):
+    import pickle
+
+    with open(path, "wb") as fh:
+        pickle.dump({"frames_key": key, "masks": [(np.asarray(m.points).copy(), np.asarray(m.colors).copy())
+                                                  for m in masks]}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def load_merge(path, key):
+    """The stored merge's masks if it was computed from frames with this content key, else None."""
+    import pickle
+
+    import open3d as o3d
+
+    with open(path, "rb") as fh:
+        stored = pickle.load(fh)
+    if stored["frames_key"] != key:
+        return None
+    out = []
+    for points, colors in stored["masks"]:
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(points)
+        if len(colors):
+            pcd.colors = o3d.utility.Vector3dVector(colors)
+        out.append(pcd)
+    return out
+
+
+def merge_dump(dump, out, th=0.75, down_size=0.02, proxy_th=0.05):
+    """The sequential merge of a dumped scene, computed off the card and stored for `install`'s
+    HOVSG_MERGED: python fast_merge.py merge <frames.pkl> <merged.pkl>."""
+    import time
+
+    frames = load_frames(dump)
+    key = frames_key(frames)
+    cache = MergeCache()
+    t0 = time.time()
+    masks = seq_merge_cached(frames, th, down_size, proxy_th, cache)
+    save_merge(out, masks, key)
+    print(f"{dump}: {len(frames)} frames -> {len(masks)} masks in {time.time() - t0:.0f} s "
+          f"(cache hits {cache.hits}, misses {cache.misses}); frames key {key} -> {out}", flush=True)
+
+
 def install():
     import os
     import hovsg.utils.graph_utils as graph_utils
 
     graph_utils.merge_3d_masks = merge_3d_masks  # hierarchical_merge looks it up here
     dump = os.environ.get("HOVSG_FRAMES_DUMP")
+    merged = os.environ.get("HOVSG_MERGED")
 
     def seq_merge(frames_pcd, th, down_size, proxy_th):
         if dump:
@@ -295,6 +430,16 @@ def install():
             print(f"[fast_merge] dumped {len(frames_pcd)} frames of masks to {dump}", flush=True)
             if os.environ.get("HOVSG_DUMP_ONLY") == "1":
                 raise SystemExit(0)
+        if merged and os.path.exists(merged):
+            # The merge of these very frames, computed off the card (`merge_dump`): taken only if
+            # the frames it was computed from have the content of the ones given here.
+            key = frames_key(frames_pcd)
+            out = load_merge(merged, key)
+            if out is not None:
+                print(f"[fast_merge] sequential merge read from {merged} (frames key {key}): "
+                      f"{len(out)} masks", flush=True)
+                return out
+            print(f"[fast_merge] {merged} was merged from other frames; merging here", flush=True)
         cache = MergeCache()
         out = seq_merge_cached(frames_pcd, th, down_size, proxy_th, cache)
         print(f"[fast_merge] cached sequential merge: {len(out)} masks, cache hits {cache.hits}, "
@@ -307,6 +452,12 @@ def install():
 if __name__ == "__main__":
     import sys
 
+    if len(sys.argv) > 3 and sys.argv[1] == "merge":  # python fast_merge.py merge <frames.pkl> <merged.pkl>
+        merge_dump(sys.argv[2], sys.argv[3])
+        raise SystemExit(0)
+    if len(sys.argv) > 2 and sys.argv[1] == "profile":  # python fast_merge.py profile <frames.pkl> [frames]
+        profile_on_frames(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 200)
+        raise SystemExit(0)
     if len(sys.argv) > 1:  # python fast_merge.py <dumped frames.pkl> [frames]
         ok = verify_on_frames(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 40)
         raise SystemExit(0 if ok else 1)

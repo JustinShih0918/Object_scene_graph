@@ -1,0 +1,14 @@
+# ConceptGraphs dataconfig for a Benchmark v2 pass-1 sequence (render_pass1_v2.py) laid out by
+# export_sequence.py. The loader is ConceptGraphs' ReplicaDataset, as for dualmap.yaml; the camera
+# is pass 1's (camera_intrinsics.json: 1280x960 at a 79-degree HFOV, fx = fy = 640 / tan(39.5 deg),
+# principal point at the image centre) and its depth is in millimetres, 0 where there is none.
+dataset_name: 'replica'
+camera_params:
+  image_height: 960
+  image_width: 1280
+  fx: 776.382082619477
+  fy: 776.382082619477
+  cx: 640.0
+  cy: 480.0
+  png_depth_scale: 1000.0
+  crop_edge: 0

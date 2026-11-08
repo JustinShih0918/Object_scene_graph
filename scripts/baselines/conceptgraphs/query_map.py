@@ -8,6 +8,8 @@ fused `clip_ft`. Object centres and sizes are the axis-aligned box of the object
 are in the release's world frame (export_sequence.py hands ConceptGraphs the release's poses).
 
 Writes the shared `rankings.json` (scripts/baselines/khronos/query_map.py).
+`--queries-from` asks a Benchmark v2 sequence's object labels instead (its `objects.json`,
+render_pass1_v2.py); the centres are then in that sequence's `pose.txt` frame, z up, the same way.
 
     python query_map.py --map <scene dir>/pcd_saves/<...>_post.pkl.gz --scene <scene> --out <dir>/rankings.json
 """
@@ -29,6 +31,9 @@ def main() -> None:
     ap.add_argument("--map", required=True, type=Path)
     ap.add_argument("--scene", required=True)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--queries-from", type=Path,
+                    help="a sequence's objects.json (render_pass1_v2.py): its labels are the queries, "
+                         "in place of the DualMap release's")
     args = ap.parse_args()
 
     import open_clip
@@ -51,7 +56,10 @@ def main() -> None:
     model, _, _ = open_clip.create_model_and_transforms("ViT-H-14", "laion2b_s32b_b79k")
     model = model.to("cuda").eval()
     tokenizer = open_clip.get_tokenizer("ViT-H-14")
-    queries = list(dict.fromkeys([*STATIC_QUERIES[args.scene], *TARGETS[args.scene]]))
+    if args.queries_from:
+        queries = list(dict.fromkeys(o["label"] for o in json.loads(args.queries_from.read_text())))
+    else:
+        queries = list(dict.fromkeys([*STATIC_QUERIES[args.scene], *TARGETS[args.scene]]))
     object_fts = torch.from_numpy(np.stack([o["clip_ft"] for o in objects])).to("cuda")
     rankings = {}
     with torch.no_grad():
