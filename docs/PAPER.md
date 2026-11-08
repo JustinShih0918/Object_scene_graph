@@ -130,7 +130,9 @@ floor–room–object hierarchies for multi-story buildings. Clio [7] constructs
 graphs in real time and retains objects according to task relevance. These systems establish
 the value of structured semantic memory. Target recovery from outdated object locations,
 however, remains outside their scope. An early feature-based approach [8] models the
-persistence of mapped landmarks in semi-static environments. Khronos [9] unifies short-term
+persistence of mapped landmarks in semi-static environments, and Bogenberger et al. [24]
+keep an open-vocabulary map of such an environment current by revisiting the regions most
+likely to be outdated, then answer object-goal queries over it. Khronos [9] unifies short-term
 motion and long-term scene changes within a spatio-temporal metric-semantic SLAM framework,
 with a focus on temporally consistent reconstruction rather than goal-directed recovery.
 DualMap [6] connects online open-vocabulary mapping with navigation through a global abstract
@@ -724,6 +726,10 @@ multi-floor object navigation.
     <https://arxiv.org/abs/2301.12597>
 23. A. Yang, B. Yang, B. Zhang, B. Hui, B. Zheng, B. Yu, C. Li, D. Liu, F. Huang, H. Wei,
     et al., "Qwen2.5 technical report," *arXiv preprint arXiv:2412.15115*, 2024.
+24. B. Bogenberger, O. Harrison, O. Dahanaggamaarachchi, L. Brunke, J. Qian, S. Zhou, and
+    A. P. Schoellig, "Where did I leave my glasses? Open-vocabulary semantic exploration in
+    real-world semi-static environments," *IEEE Robotics and Automation Letters*, vol. 11,
+    no. 3, pp. 3342–3349, 2026.
 
 ---
 ---
