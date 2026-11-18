@@ -161,6 +161,56 @@ than silent.
 
 `open3d` is absent; its two `cluster_dbscan` calls are `sklearn.cluster.DBSCAN`.
 
+## Beyond the reference (`agent.search.*`)
+
+Everything above is the transcription. `src/navigation/search/` and the
+`agent.search.*` flags (`AgentSearchConfig`, where each value carries its
+measurement) are what this arm does that ASCENT does not. Every flag defaults
+to off; with all of them off the policy is the transcription, action for
+action, and `tests/unit/test_ascentnav_*.py` pin that. `tests/unit/
+test_objsearch_*.py` pin what each flag adds. Why each exists, and what was
+measured and NOT built, is `docs/history/AB_RESULTS.md` S83 onward.
+
+| flag | what it adds | where |
+|---|---|---|
+| `trace` | logging only: storey identity, storey and live-frontier counts, stair flags, the object map's goal, D-FINE's target boxes below the 0.8 ingest bar | `search/trace.py`, `agent.py:_search_trace` |
+| `storey_belief` (+ `storey_switch_ratio`, `storey_detect_prob`, `storey_prior_weight`, `storey_frontier_area_m2`, `storey_min_steps_left`) | each exploring step, a belief over the storeys ASCENT has mapped — prior × (1 − detect × searched share) — may ask for the staircase before the storey runs out of frontiers; the climb itself is ASCENT's (`_navigate_stair_if_unexplored_floor`) | `search/storey.py`, `agent.py:_storey_request` |
+| `verify_climb` (+ `climb_same_level_m`) | an "arrival" (off the stair map after the centroid) on the level the attempt began is a failed attempt: no storey switch, no new map | `stairs.py:attempt_over`, `process_climb_state` |
+| `climb_fail_cap`, `climb_ban_steps` | that many attempts on one storey in one direction that went nowhere stop the belief, the LLM's GO_UP/GO_DOWN and passive entry from sending the agent that way for a while. The ban expires and a storey with no frontier left ignores it; the staircase is NOT burnt, because a burn is permanent and a storey with no stairs and no frontiers STOPs | `stairs.py:banned` |
+| `stair_stop_guard` | a point-goal STOP on the walk to a staircase becomes FORWARD instead of ending the episode (F8), once per storey and direction | `agent.py:_navigate_stair_if_unexplored_floor` |
+| `climb_mount_m` | standing on the stair map within this distance of the stair target also ends the walk onto the flight (the reference waits for 0.3 m from the stair mask's centroid, which is often not a walkable point). Once per attempt; leaving the stair map within 0.5 m of the height it mounted at undoes the mount instead of counting as an arrival. Not adopted (S87) | `stairs.py:process_climb_state` |
+| `climb_heading_memory` | on the flight, the twelve headings the agent can turn to are tried nearest-the-carrot first; a step the simulator refuses closes that heading at that spot; a step that climbs in the attempt's direction keeps its heading; a step the wrong way in height closes it at both spots and turns the agent round; the chosen heading is held while turning. `+experiment=objsearch_climb` (S87) | `search/climb.py:HeadingMemory`, `agent.py:_climb_stair` |
+| `climb_carrot_free` | the carrot aims at the farthest direction whose first 0.8 m the depth image shows clear, not at the farthest pixel. Not adopted (S87) | `search/climb.py:free_carrot_offset`, `agent.py:_climb_stair` |
+| `climb_relay` (+ `climb_storey_m`) | a storey is climbed through its landings as one intent: a climb that stalls `climb_same_level_m` from where it began has arrived (the reference re-initialises the storey it left, F5), and from a landing the next flight the same way comes before any frontier and the way back is refused until `climb_storey_m` is covered. Measured and **not adopted** (S85: three rounds, no difference from `objsearch_storey` beyond noise) | `stairs.py:_relay_arrival`, `stall_arrival`; `agent.py:_explore` |
+
+Two things the additions read that the reference does not: the pose's height
+(`_base_y`, for `verify_climb`), and the floor prior under the target's HM3D
+name (`floor_table`; the transcription, like the reference, asks under the
+COCO name and reads zeros for sofa, tv_monitor and plant).
+
+**The default since S87.** `configs/agent/s87.yaml`, which `configs/config.yaml`
+selects, is `configs/agent/s86.yaml` (`storey_belief`, `verify_climb` with cap
+2, `stair_stop_guard`; the default of S86) plus `climb_heading_memory`;
+`+experiment=ascentnav` (`agent: s71`) is the arm without any of them, and
+every preset measured before S86 keeps `s71`. The dataclass defaults
+stay off, so the transcription tests are untouched.
+
+**No LLM since S89.** `configs/config.yaml` also selects `exploration: s89`
+(`ranker: none`, `ram_tags: false`) and `scene_graph: default` (no Places365).
+The planner gets no LLM, so wherever ASCENT would ask it the value map's top
+frontier is taken -- the reference's own answer to a failed call. RAM++ and
+Places365 only wrote that prompt. Paired against S87: dev 70 -> 70, held-out
+63 -> 62, with half the wall time (`docs/history/AB_RESULTS.md` S89). This is a
+config change, not a code change: the planner is the transcription.
+
+`configs/experiment/objsearch_storey.yaml` pins `agent: s86`;
+`objsearch_relay.yaml` adds `climb_relay` to it; `objsearch_climb.yaml` pins
+`agent: s87`; all three pin `exploration: s71` and `scene_graph: place365`
+(the LLM ranker, as they were measured). `objsearch_no_llm.yaml` pins the S89
+default. Compare a run against the
+baseline with `python scripts/analyze_objectnav_search.py <baseline> <run>`:
+it classes every episode by where it failed and pairs the two runs.
+
 ## Measuring it
 
 ```

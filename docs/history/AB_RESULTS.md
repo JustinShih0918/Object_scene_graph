@@ -4512,6 +4512,1464 @@ discards a geometric ranking that already integrates the value map, information
 gain and path cost. The suspect is the LLM over-reacting to descriptions rather
 than the descriptions themselves.
 
+### S77 — depth-point ellipsoids: measured offline against instance ground truth
+
+**Question.** Two ellipsoid failures: wrong size from few views, and one
+object ending up as several tracks. Do depth points fix either? Five
+mechanisms sit behind `scene_graph.ellipsoid.*`, all off by default:
+
+- M1: points init (`init=points`, `reinit_truncated`);
+- M2: per-track voxel buffer from good views (`buffer`);
+- M3: refit from the buffer (`refine_mode=points`);
+- M4: 3D association plus split-mask merge (`assoc_3d_overlap`,
+  `merge_split_overlap`, `overlap_mode`);
+- M5: finalise-when-far, merging and compressing (`finalize`). This is the
+  "build it once the robot has moved away" proposal.
+
+**Harness, not a navigation run.**
+
+- Pass 1 (`run_prior_maps.sh`, ASCENT-driven) was re-run with
+  `eval.record_object_frames_dir=outputs/objrec_v2`. The trajectory does not
+  depend on the object layer, so `scripts/replay_object_layer.py` replays any
+  variant exactly. V0 replay is IDENTICAL to the live run on every episode of
+  all five scenes.
+- `scripts/label_object_frames.py` gives each detection its HM3D/YCB instance.
+  It re-renders semantics at the recorded pose; rendered depth matches the
+  recording to within 1 mm on ≥ 0.9997 of pixels.
+- `scripts/analyze_ellipsoids.py` scores the last chained episode per scene:
+  - extra tracks per instance;
+  - centre error;
+  - axis-aligned 3D IoU;
+  - purity, i.e. the share of a track's labelled observations that come from
+    its majority instance.
+- Statistics are paired per instance (Wilcoxon).
+- Dev scenes: 00800, 00821, 00808. 00808 stands in for 00862, whose layouts
+  are not on this machine. Test scenes: 00873, 00878, run once.
+
+**Pre-registered rule.**
+
+- Success: A = extra/inst −20% (p<0.05); or B = n_obs≤2 IoU +0.05 or centre
+  −20%.
+- Guardrails:
+  - purity drops at most 1 pt;
+  - YCB centre error not worse;
+  - per-keyframe time ≤ 1.5×.
+- At most three dev rounds, and no tuning on test.
+
+**Dev (3 scenes, 930 instances).**
+
+| variant | extra/inst | ctr med (m) | IoU med | purity | note |
+|---|---|---|---|---|---|
+| V0 | 3.247 | 0.367 | 0.086 | 0.926 | |
+| V3p = M1+M2+M3 | 3.223 | 0.318 | 0.179 | 0.936 | geometry, no duplication effect |
+| **R2M4** = V3p + M4 (voxel overlap) | **2.585 (−20.4%)** | 0.304 | 0.170 | 0.919 | only variant to pass all |
+| R3d0 (no voxel dilation) | 2.638 (−18.8%) | 0.304 | 0.170 | 0.924 | misses A |
+| R3v2 (2 cm voxels) | 2.599 (−19.96%) | 0.315 | 0.177 | 0.920 | misses A |
+| any M5 (finalise + merge) | 2.0–2.3 | | | 0.50–0.90 | fails purity |
+
+- R2M4 paired against V0:
+  - extra p=6e-37;
+  - centre p=2e-7;
+  - IoU p=1e-32;
+  - YCB centre median diff +1 mm, n=20, p=0.41.
+- Time is 42.8 vs 33.5 ms per keyframe (1.28×), measured solo on 00800.
+- B was never met. n_obs≤2 is about 93 instances, and no variant moved it
+  significantly.
+
+**Test (00873 + 00878, 418 instances), R2M4 only.**
+
+- extra/inst 3.050 → 2.344 (−23.1%, p=5e-16).
+- Centre error 0.289 → 0.233 m (p=5e-7).
+- IoU 0.114 → 0.266 (p=3e-21).
+- YCB not worse.
+- **Purity 0.9284 → 0.9173 (−1.11 pt): the guardrail fails.** By scene,
+  00873 drops 1.7 pt and 00878 drops 0.5 pt.
+
+Under the rule, R2M4 is **not adopted**.
+
+**What each part did** (leave-one-out on 00800 + 00821):
+
+- M3 carries the geometry. Without it, centre error is 0.41 m and IoU 0.08,
+  which is V0.
+- M1 adds a little: centre 0.30 → 0.33 m without it.
+- 3D association carries the de-duplication (2.22 → 2.60 without it), and
+  nearly all of the purity cost.
+- Split merge adds −0.2 extra/inst.
+- `normalize_labels` changes nothing; the output is bit-identical.
+
+**M5 fails, and why.**
+
+- Under the original "either one-way overlap" rule, a track whose buffer once
+  took a neighbour's points absorbs that neighbour. The merged buffer then
+  absorbs the next one.
+- Compression doubles the voxel size until at most 256 voxels remain, which
+  makes overlap near-universal.
+- Purity:
+  - merge only (no compression): 0.68;
+  - merge + compression: 0.50;
+  - symmetric overlap at 0.5 / 0.7: 0.874 / 0.902. Both still fail.
+- Building the ellipsoid from buffered points once the robot is far is not
+  what fails; refit without merging is purity 0.918. The cross-track merge it
+  was meant to enable is.
+
+**Where the purity cost lands.** On every scene the loss is concentrated on
+rows of adjacent same-label objects. On 00873, cabinet observations from a
+different instance rise 169 → 402, about 70% of the loss. Desk, shelf and
+pillow are next on 00821.
+
+**Reproduce.** All runs are under `outputs/objreplay/`:
+
+```bash
+python scripts/replay_object_layer.py +experiment=mf5_mapping_both eval.rgb_width=1280 \
+  eval.rgb_height=960 detector.imgsz=1280 +replay.root=outputs/objrec_v2 \
+  +replay.out=outputs/objreplay/R2M4 \
+  scene_graph.ellipsoid.{init=points,reinit_truncated=true,buffer=true,refine_mode=points} \
+  scene_graph.ellipsoid.{overlap_mode=voxel,assoc_3d_overlap=0.3,normalize_labels=true,merge_split_overlap=0.5}
+python scripts/analyze_ellipsoids.py --rec outputs/objrec_v2 --variant V0=outputs/objreplay/V0 \
+  --variant R2M4=outputs/objreplay/R2M4 --scenes 00800-TEEsavR23oF 00821-eF36g7L6Z9M 00808-y9hTuugGdiq
+```
+
+(The shell brace expansion above stands for the eight `scene_graph.ellipsoid.*=` overrides written out.)
+
+**Closed loop, exploratory (seed 42, run after the guardrail failure was
+known).** Two arms on the same pass-1 recording:
+
+- `osg_landing_vet_live` on `outputs/maps_v2_osg_V0`. That map is
+  byte-identical to pass 1's snapshot.
+- `osg_vet_live_ellipsoid` (R2M4, live too) on `outputs/maps_v2_osg_R2M4`,
+  which is the replayed snapshot. Its target coverage is the same as V0's
+  (`audit_map_coverage`: the same 1–3 static targets missing per scene).
+
+**This is not the final arm as published.** Both arms differ from it in the
+same three ways:
+
+- `verification.absence_use_vlm=false`
+- `exploration.floor_llm=false`
+- `exploration.affinity_llm=false`
+
+The reason: there was no NIM key, and `meta/llama-3.2-11b-vision-instruct`
+reached end of life on NIM on 2026-11-05. The VLM URL pointed at a dead port,
+and the episode records show 0 verify calls and 0 errors in every episode of
+both arms. Coverage is 4 scenes (00800, 00821, 00873, 00878); 00862 has no
+layouts on this machine. Episodes were paired one to one.
+
+Both arms first hit a `KeyError` in `FloorPolicy._pursue_remembered`. It read
+a storey known only from the prior map out of the online estimator. That was
+fixed (now read from `known_levels()`, regression test in
+`test_prior_stairs.py`), and 00800 was re-run for both arms.
+
+| (58 paired episodes) | V0 | R2M4 | paired |
+|---|---|---|---|
+| success on the object's storey | 36 | 39 | 6 better / 3 worse, sign p = 0.51 |
+| first-attempt success | 27 | 27 | |
+| FP goal commits | 53 | 38 | 13 fewer / 7 more episodes, Wilcoxon p = 0.10 |
+| — of them live tracks | 38 | 24 | |
+| TRUE / STALE commits | 47 / 31 | 52 / 27 | p = 0.33 / 0.34 |
+| best stop, horizontal distance to object (median) | 0.69 m | 0.65 m | n = 52, Wilcoxon p = 0.014 |
+| `analyze_stages`: FAIL_approach (all far misses) | 21 | 19 | |
+
+The FP reduction is concentrated on two scenes: 00878 (12 → 3) and 00800
+(6 → 3). 00821, the scene whose offline purity dropped most, is unchanged
+(20 → 20).
+
+**Reading.** At n = 58 and one seed, none of this is an SR claim. The one
+paired trace metric that resolves is the stop distance, which is slightly
+closer. The direction of the FP commits favours R2M4 but is not significant.
+The 1.11 pt purity cost offline does not show up as more false commits.
+Whether the de-duplication's fewer FP commits are real needs the three seeds
+and the VLM that the published arm has; on this machine that VLM no longer
+exists.
+
+### S78 — R2M4's ellipsoid / ground-truth IoU: where it is lost, and three rounds at it
+
+**Question.** R2M4's 3D IoU against instance ground truth is 0.170 (dev
+median, 827 objects). What limits it, and can the fit raise it?
+
+**Pre-registered.**
+- Success: dev IoU median at least +0.03 over R2M4, paired p < 0.05; then the
+  test scenes once. This is the test scenes' second use after S77.
+- Guardrails, all against R2M4:
+  - paired median centre diff at most +0.01 m;
+  - extra/inst no more than 2% worse;
+  - purity no more than 0.3 pt lower;
+  - YCB centre not worse.
+- At most three rounds.
+
+**Where it is lost** (main track per object):
+
+1. Size limits IoU more than the centre does. Swapping in the true centre
+   gives 0.233; swapping in the true size gives 0.292.
+2. Fixed shrinkage on small objects. Log size ratio by size: 0–25 cm −0.25,
+   25–50 cm −0.15, then near 0. YCB targets come out about 27% small. This
+   fits a buffer that keeps one centroid per voxel, so its outermost points
+   sit up to half a voxel inside.
+3. Only 54% of final ellipsoids are point fits, and those score 0.314.
+   Instrumented replay of the dev first episodes, 427 objects:
+   - 138 objects keep their initial ellipsoid (IoU 0.03–0.05). 43 of them
+     have 2+ views of points whose refits the 0.5 m centre-move limit kept
+     rejecting;
+   - 59 objects are left with the 2D refine (IoU 0.006–0.06).
+4. Yaw. Refitting the same buffered points in the world axes instead of the
+   track's own yaw: 0.170 → 0.267 (better in 75% of objects; multi-sided
+   88%). Two sources:
+   - a one-sided fit takes its axes from the line of sight;
+   - a multi-sided fit takes them from the points' principal axis.
+
+   Representation is not the issue: the oriented-box AABB scores 0.165.
+
+**Rounds** (dev, 3 scenes):
+
+| round | variant | IoU med | purity | note |
+|---|---|---|---|---|
+| — | R2M4 | 0.170 | 0.919 | |
+| 1 | + `extent_pad_m=0.015` | 0.182 | 0.917 | kept as the base |
+| 1 | + `buffer_truncated` (+pad) | 0.174 (0.185) | 0.906 (0.903) | fails purity |
+| 1 | `depth_axis` mean_ab / thickness, `extent_pct` 2, pad 0.03 | 0.165–0.176 | | no gain |
+| 2 | + move limit 1.0 m / `refit_override_overlap` 0.3 | 0.191 / 0.190 | 0.911 / 0.913 | fails purity |
+| 2 | + no move limit | 0.165 | 0.905 | one YCB target moved 2.9 m |
+| 2 | + `refit_min_views=1` | 0.182 | 0.917 | no gain |
+| 3 | + `yaw_mode=world` (reference) | 0.193 | 0.915 | |
+| 3 | + `yaw_mode=manhattan` | 0.194 | 0.915 | |
+| 3 | + `yaw_mode=manhattan`, `refit_min_views=1` | **0.196** | 0.917 | best; +0.026, p = 6e-7 |
+
+**Outcome: not adopted.**
+- No variant reaches +0.03.
+- The best (+0.026) passes the paired-median centre guardrail (+0.001 m), but
+  the unpaired centre median rose 0.304 → 0.356 m.
+- That loss sits in elongated objects: 16–18% of them are more than 0.2 m
+  worse. Under room-aligned axes, the one-sided depth rule
+  (`lateral` = depth equals the horizontal half-width) can take the object's
+  LONG axis as its width.
+- The test scenes were not run, as the rule says.
+
+**Kept** (all default-off, each with a unit test):
+- `extent_pad_m`;
+- `buffer_truncated`;
+- `refit_min_views`;
+- `refit_override_overlap`;
+- `yaw_mode` with `point_buffer.ManhattanFrame`, which estimates the room's
+  wall direction from depth normals. It recovered every scene's walls to
+  within 0.5 deg after 20 keyframes.
+
+**What the numbers point to, untested:**
+- a depth rule that knows which room axis it is completing;
+- keeping the move-limited ellipsoid for association while reporting the
+  buffer fit as the geometry. The purity cost of every move-limit relaxation
+  came through association. The offline refit bounds this at 0.267.
+
+**Rounds 4–6** (budget extended by the user). Same criteria, plus one more
+guardrail: the unpaired centre median must not be more than 0.01 m worse
+than R2M4's.
+
+- **Depth rule, simulated first.** One-sided completion rules were simulated
+  offline in room axes on the dev buffers (396 one-sided objects).
+  `thickness` (only the depth actually seen) scored IoU 0.320 / centre
+  0.16 m, against `lateral` at 0.240 / 0.23 m; on elongated objects it was
+  0.183 against 0.090. Seen obliquely in room axes, the side face IS the
+  depth. In round 1 the line-of-sight frame hid that.
+
+| round | variant (on I3mv1 = pad + manhattan + `refit_min_views=1`) | IoU med | ctr med | extra/inst | purity |
+|---|---|---|---|---|---|
+| 4 | + `depth_axis=thickness` (I4t) | 0.245 | 0.298 | 2.610 | 0.915 |
+| 4 | + `decouple_geometry` | 0.178 | 0.372 | 2.578 | 0.917 |
+| 5 | I4t + `assoc_2d_min_overlap` 0.1–0.5 (veto) | 0.32–0.34 | | **17–19** | 0.98 |
+| 5 | I4t + `assoc_3d_unique` | 0.256 | 0.279 | 2.727 (+5.5%) | 0.922 |
+| 6 | **I4t + `assoc_2d_reassign=0.1` (I6r1)** | **0.254** | **0.298** | 2.617 (+1.2%) | **0.929** |
+| 6 | I6r1 + `overlap_dilate=0` | 0.258 | 0.277 | 2.652 (+2.6%) | 0.935 |
+
+What each row showed:
+
+- **Decoupling.** Reporting the refits the limit refused moved centres the
+  wrong way: mean centre +0.20 m, YCB p = 0.04. Many refused refits were
+  contaminated buffers, not bad inits.
+- **Veto.** A thin one-sided ellipsoid does not contain the next view's
+  points of a not-yet-seen side, so the veto opened a track per view.
+- **Reassignment fixes the purity cost of I4t.** I4t's loss was 00808's
+  dining chairs trading observations through the 1%-bbox projection gate
+  (impure chair observations 222 → 436). Reassignment hands a 2D match to the
+  unmatched same-label track that actually holds the detection's points, and
+  never unmatches.
+
+**I6r1 against R2M4, dev** (3 scenes, 930 instances):
+
+- IoU 0.170 → 0.254 (paired median +0.012, mean +0.052, p = 3e-18).
+- Centre: paired median diff −0.000; unpaired median 0.304 → 0.298.
+- extra/inst +1.2%; purity +1.0 pt; YCB centre median diff 0 (p = 0.76).
+- Solo time 48.0 ms per keyframe against V0's 35.7–44.0 (≤ 1.34×).
+- Every dev scene improves on both IoU and purity.
+
+**Test** (00873 + 00878, 418 instances; the test scenes' second use for this
+question, third overall):
+
+| | V0 | R2M4 | I6r1 |
+|---|---|---|---|
+| IoU med | 0.114 | 0.266 | **0.388** (vs R2M4 paired p = 6e-16) |
+| ctr med (m) | 0.289 | 0.233 | **0.172** (p = 2e-4) |
+| extra/inst | 3.050 | 2.344 | **2.325** |
+| purity | 0.928 | 0.917 | **0.935** |
+
+YCB is not worse (p = 0.74), and both test scenes improve on all three.
+**Adopted as the ellipsoid variant** (`configs/experiment/mfv2_osg_vet_live_ellipsoid_v2.yaml`).
+Against V0 it also clears S77's own bar on test: duplication −24% with purity
++0.7 pt, where R2M4 lost 1.11 pt.
+
+The defaults are unchanged; every arm stays bit-identical with the group off.
+
+**Closed loop (seed 42, same conditions as S77's).**
+- Arm `osg_vet_live_ellipsoid_v2` on `outputs/maps_v2_osg_I6r1`: pass 1
+  replayed under I6r1. The snapshot's track counts equal the offline replay's,
+  and every non-object key is identical to pass 1's.
+- VLM, floor LLM and affinity LLM are off as in S77. 0 verify calls in all 58
+  episodes.
+- Paired against S77's two arms.
+
+**The loop is deterministic under these conditions.** R2M4 was re-run alone on
+00878 (`outputs/mfv2_ell_rerun`), where S77 had run it alongside V0. All 16
+episodes reproduce exactly: steps, success and every commit centre. So the
+differences below are what the object layer does on this seed, not run noise.
+They are still one seed: a small change of geometry changes the route (only
+27 of 58 episodes keep R2M4's step count).
+
+| (58 paired) | V0 | R2M4 | I6r1 | I6r1 vs R2M4 |
+|---|---|---|---|---|
+| success on the object's storey | 36 | 39 | 35 | 2 better / 6 worse, sign p = 0.29 |
+| first-attempt success | 27 | 27 | 24 | |
+| FP commits (live) | 53 (38) | 38 (24) | 38 (24) | p = 0.95; vs V0 p = 0.07 |
+| TRUE / STALE commits | 47 / 31 | 52 / 27 | 45 / 34 | p = 0.33 / 0.12 |
+| best stop, horizontal distance (median) | 0.69 m | 0.65 m | 0.68 m | n = 50, Wilcoxon p = 0.006 |
+
+| scene | SR V0 / R2M4 / I6r1 | FP V0 / R2M4 / I6r1 |
+|---|---|---|
+| 00800 (n=12) | 6 / 7 / 8 | 6 / 3 / 4 |
+| 00821 (n=16) | 8 / 7 / 7 | 20 / 20 / 15 |
+| 00873 (n=14) | 11 / 13 / 10 | 15 / 12 / 8 |
+| 00878 (n=16) | 11 / 12 / 10 | 12 / 3 / 11 |
+
+**Diagnosis.**
+- *Stop distance.* The approach's viewpoint ring sits at the target's largest
+  semi-axis (`nav_agent._horizontal_radius_m`). R2M4 shrank the YCB targets:
+  median largest semi-axis 0.090 m against a true 0.109 m over 27 targets.
+  I6r1 restores them to 0.116 m, a median +0.015 m per target, which moves the
+  ring out by about half of the measured +0.03 m. It is a consequence of the
+  size being right, and it is well inside the success radius.
+- *A lost episode, 00873 cross_anchor_01 / 50001.* I6r1's recorded pass-2
+  frames were replayed through both layers (online replay matches except one
+  presence counter). The R2M4 layer builds the same live "cracker box" tracks
+  at the stale location (888 / 793 `seen_live`, 5 and 38 observations). The
+  failure is the route that walked past them, not I6r1's geometry.
+
+**Reading.** The offline gain (IoU 0.266 → 0.388, centre 0.233 → 0.172 m)
+does not become a closed-loop gain on this seed. Against R2M4, I6r1 is level
+on FP commits and four successes lower (not significant). Its stops are 3 cm
+farther, which is explained. Against V0, it keeps R2M4's FP reduction
+(53 → 38). I6r1 stays the adopted *geometry* variant, on the offline result;
+no navigation claim is made for it or for R2M4. Deciding that would take the
+three seeds and the published arm's VLM (S77).
+
+### S79 — merging a pass-1 snapshot's duplicate tracks before it is saved
+
+**Question.** In pass 2 under I6r1, two thirds of the extra tracks per object
+come from the prior map (5711 of 8508 over 5183 (episode, object) pairs).
+Pass 2 restores them with shifted frame ids, so they never link to each
+other. Does merging them once, at save time, reduce pass 2's duplicates?
+
+**Rule** (`ObjectLayer.consolidate`, run from `save_map_for_scene`;
+`scene_graph.ellipsoid.consolidate_*`):
+- a live track with at most `max_obs` observations is folded into the nearest
+  live track of the same label and floor;
+- that track must have at least 3× its observations;
+- the two world AABBs must be within 0.2 m of each other;
+- the two must never have been observed in the same keyframe;
+- the kept track is not refit.
+
+**Pre-registered.** Success needs one of these:
+- pass-2 extra/inst −20%, paired p < 0.05;
+- the geometry criteria of S77.
+
+Guardrails:
+- purity at most 1 pt lower;
+- YCB target centre not worse.
+
+At most one diagnostic round.
+
+**Method.**
+- Pass 1 is replayed under I6r1 with consolidation on, giving new snapshots.
+- Pass 2's recorded frames (I6r1's closed loop, 58 episodes) are replayed
+  from each snapshot.
+- Pass 2 re-keys floors on load (floor matching, `drop_prior_landings`), so
+  the replay learns each episode's snapshot→online floor map from the
+  recorded prior.
+- With I6r1's own snapshot, this path reproduces the recorded prior in 58/58
+  episodes, ignoring agent-only fields. Without the map, only 34/58 match. A
+  first run without it is void.
+- Baseline check: the I6r1 snapshot run through this path (I6r1S) gives
+  geometry identical to the direct replay in the same 55/58 episodes. All
+  metrics are equal.
+
+| | I6r1 | C2 (`max_obs=2`) | C5 (`max_obs=5`) |
+|---|---|---|---|
+| pass-1 snapshot extra/inst (950 obj.) | 2.555 | 2.338 (−8.5%) | 2.197 (−14%) |
+| pass-1 snapshot purity | 0.917 | 0.915 | 0.908 |
+| pass-2 extra/inst (5183) | 1.642 | 1.621 (−1.3%, p = 9e-10) | 1.595 (−2.9%, p = 1e-19) |
+| pass-2 prior-born extras | 5711 | 5531 | 5258 |
+| pass-2 pass-2-born tracks | 3384 | 3469 | 3615 |
+| pass-2 IoU med (paired p) | 0.330 | 0.326 (0.08) | 0.321 (3e-6) |
+| pass-2 centre med (m) | 0.168 | 0.168 | 0.171 |
+| pass-2 purity | 0.940 | 0.939 | 0.934 |
+| prior re-id / new track beside prior | 84.8% / 33.1% | 84.7% / 33.6% | 83.9% / 35.0% |
+| YCB target centre med | 0.021 | 0.021 | 0.021 |
+
+**Outcome: not adopted.**
+- Neither arm comes close to −20%.
+- C5 also lowers IoU significantly, and purity by 0.6 pt in pass 2 (0.9 pt
+  in the snapshot).
+
+**Why it does not carry over.**
+- The rule removes 3% (C2) to 8% (C5) of the prior-born extras.
+- Pass 2 then opens 85 to 231 more tracks of its own: re-id falls and "new
+  track beside prior" rises. Each fragment that is merged away stops being a
+  match target for a view that only it explained.
+- Most prior duplicates are not small fragments, so a merge rule that touches
+  them would have to merge established tracks. That is the purity risk S77
+  guarded against.
+
+**Fixed along the way, kept:** `VoxelBuffer.merge` with two different voxel
+sizes now re-keys the other buffer's cells by centroid. A snapshot's
+summarised buffer is coarser than a live one, and before the fix its points
+landed in the wrong cells. It did not change these numbers: C2 with and
+without the fix are identical.
+
+The flag stays default-off with a unit test. Every arm is bit-identical with
+it off.
+
+### S80 — ConceptGraphs' mapper on the same recorded pass 1
+
+**Question.** Is the object layer's map competitive with a published 3D
+open-vocabulary mapper? Numbers reported on ScanNet / Replica by other papers
+are not comparable to ours: different data, ground truth and metrics. So
+ConceptGraphs (`93277a0`) is run on the frames our pass 1 recorded and scored
+with our metric.
+
+**Method** (`scripts/baselines/conceptgraphs/`; `scripts/baselines/README.md`
+has the commands).
+- Input: the recording `outputs/objrec_v2`, 37 pass-1 episodes over 5
+  scenes, each scene as one chain.
+- Frames: every 5th keyframe, which is ConceptGraphs' own stride. That is 6888
+  frames at 1280×960.
+- `export_recording.py` re-renders RGB and the semantic image at each pose.
+  The depth check passes on every frame. It writes the recorded depth (clamp
+  pixels set to 0) and the poses as a Replica scene.
+- Two front ends:
+  - **CGosg:** our recorded detections (label, score, box, full-res mask),
+    with CLIP features from ConceptGraphs' own code. Mapped with the
+    ConceptGraphs-Detect parameters from its README. Its 2D filters remove
+    nothing on these detections.
+  - **CG480:** full ConceptGraphs, class-agnostic (SAM segment-all + CLIP
+    ViT-H-14, `run_detections.py`), mapped with the README's class-agnostic
+    parameters at `image_width=640 image_height=480`.
+- Why 640×480: at 1280×960 the mapper keeps every merged detection's
+  full-resolution mask, so memory grows with frame count. On 00808 it grew
+  about 3.5 GB per 100 frames, then jumped to 104 GB near the end and was
+  OOM-killed. That happened with the scene running alone; scenes run in
+  parallel were killed too. Peak at 640×480: 17–33 GB per scene.
+- Resolution control: 00800, 00873 and 00878 also mapped at 1280×960. Over
+  their 646 instances, paired: IoU 0.541 vs 0.537 (p = 0.63); centre error
+  differs by under 0.5 cm (p = 0.05); extra/inst 0.576 vs 0.546. Resolution
+  does not explain the result.
+- Ours: **I6r1_s5**, the I6r1 replay of the same chains with `+replay.stride=5`
+  (the same frames ConceptGraphs gets). I6r1 at full keyframe rate is also
+  shown.
+- Scoring: `score_recording.py`, `analyze_ellipsoids.score_map` unchanged.
+  - Same 1348 instances: those our detector labelled at least twice.
+  - A ConceptGraphs object is a track whose extent is the AABB of its point
+    cloud. Each of its detections is labelled from the semantic image under
+    its mask, as ours are.
+  - The script reproduces analyze_ellipsoids exactly for I6r1.
+  - `_pre` is ConceptGraphs' map before its post-processing. The final map
+    drops objects with fewer than 3 detections, then denoises and merges.
+
+| 1348 instances | mapped | extra/inst | centre med (m) | IoU med | IoU≥0.5 | purity | objects |
+|---|---|---|---|---|---|---|---|
+| I6r1 (all keyframes) | 89.9% | 2.527 | 0.257 | 0.292 | 27.4% | 0.931 | 5515 |
+| **I6r1_s5** | 78.4% | 1.367 | 0.255 | 0.294 | 27.5% | **0.939** | 3341 |
+| CGosg | 61.1% | 0.171 | 0.114 | 0.458 | 45.2% | 0.892 | 1220 |
+| CGosg_pre | 85.9% | 1.033 | 0.116 | 0.418 | 39.7% | 0.944 | 3133 |
+| **CG480** | 73.1% | 0.737 | **0.081** | **0.520** | **51.5%** | 0.886 | 3353 |
+| CG480_pre | 85.5% | 1.798 | 0.081 | 0.479 | 48.0% | 0.890 | 6787 |
+
+| YCB, 33 instances | mapped | IoU med | centre med (m) |
+|---|---|---|---|
+| I6r1_s5 | **81.8%** | 0.483 | 0.026 |
+| CGosg / CGosg_pre | 30.3% / 87.9% | 0.347 / 0.365 | 0.037 / 0.028 |
+| CG480 / CG480_pre | 54.5% / 84.8% | **0.519** / 0.431 | **0.009** / 0.014 |
+
+Paired against I6r1_s5, on instances both mapped:
+- CGosg_pre: n = 1026; centre 0.255 → 0.118 (p = 1e-42); IoU 0.295 → 0.430
+  (p = 2e-32).
+- CG480: n = 846; centre 0.285 → 0.082 (p = 2e-61); IoU 0.292 → 0.541
+  (p = 6e-56).
+
+Every scene goes the same way.
+
+Representation control: ours scored as the AABB of each track's summarised
+buffer points, against CGosg_pre. Centre 0.176 vs 0.118 (p = 8e-27); IoU
+0.301 vs 0.430 (p = 2e-34). The summary keeps at most 256 voxels, about
+12 cm each, so this bound is coarse, but it does not close the gap.
+
+**Reading.**
+- **Geometry.** With identical detections, ConceptGraphs' mapper places
+  objects about 2× closer and with clearly higher IoU. With its own front end,
+  its geometry is better still. Our ellipsoid layer, fed the same input, is
+  not competitive on centre or IoU.
+- **Duplicates.** ConceptGraphs' post-processing roughly halves our
+  extra/inst. The cost: 5–17 pt fewer instances mapped, mostly objects seen
+  fewer than 3 times. Before post-processing, its duplicate rate is similar
+  to or above ours.
+- **Purity: ours is better** (0.939 vs 0.886–0.892). ConceptGraphs fuses
+  distinct objects more often. Part of the CG480 gap is SAM's part-level
+  masks, not the mapper.
+- **YCB targets:** ours keeps the most (81.8% vs 54.5% in CG480's final map).
+  CG480 places the ones it keeps more accurately.
+- **Speed:** measured with the GPU shared with other containers, each step
+  run alone.
+  - CG480 is about 5.7 s per frame: SAM 1.75, CLIP 1.68, mapping 2.26
+    (0.76–4.78 by scene).
+  - The object layer is about 0.05 s per keyframe at five times the frame
+    rate, detector excluded.
+  - ConceptGraphs is offline at this scale. Ours runs in the control loop.
+- **Bias of the instance set:** it comes from our detector (labelled at least
+  twice). It favours our coverage, and it does not count what CG480's
+  class-agnostic masks map beyond our vocabulary.
+
+**Outcome.** We cannot claim map quality competitive with ConceptGraphs. What
+holds up is online operation, purity, and keeping rarely-seen small targets.
+Geometry and duplicate rate are where it falls behind. A next step would be
+to try ConceptGraphs-style point-cloud fusion and periodic merging as the
+geometry behind our tracks.
+
+### S81 — fused point-cloud geometry and label-tolerant association (S80's next step)
+
+**Question.** S80's gap has two causes. Can our tracks close them while
+staying online?
+- **Geometry:** our boxes come out too small. 44% of objects are more than
+  20% undersized, against 27% for ConceptGraphs.
+- **Duplicates:** 70% of extra tracks overlap their main track on the same
+  floor but carry a different label (cabinet/shelf, bed/pillow,
+  chair/stool). 72% were co-observed with the main track within 50
+  keyframes, so time gating is not the bottleneck.
+
+The premise (`docs/BENCHMARK_V2.md`) is that pass 1 is static and objects
+move only while unseen, between passes. That makes fusing every view of a
+track legitimate.
+
+**Mechanisms**, all behind `scene_graph.ellipsoid.*` and off by default:
+- **`fuse`** (`point_buffer.fused_points`, `ObjectLayer._fuse_refit`)
+  - Each detection's mask is eroded by `fuse_erode_px=2`.
+  - Depth is clipped to 0.5–5 m and the points are voxelised at 2.5 cm into
+    the track's buffer.
+  - When the buffer has grown by 10%, the geometry is refit: the AABB of the
+    buffer's largest DBSCAN cluster (`eps=0.1 m`), plus a pad of
+    `fuse_pad_m=1.25 cm`, with R = I.
+- **`xlabel_overlap`** (`merge.associate_xlabel`): a detection the
+  same-label association left unmatched joins an other-label track when at
+  least that share of its points falls in the track's buffer (size-ratio
+  guard 0.5).
+- **`xlabel_merge_every`** (`merge.xlabel_merge_pairs`): every N keyframes,
+  two same-floor tracks never seen in one keyframe are folded together. The
+  smaller cloud must lie at least `xlabel_merge_small` inside the larger,
+  and the larger at least `xlabel_merge_big` inside the smaller.
+
+**Method.**
+- Deterministic replays of the S77 recording (`outputs/objrec_v2`) at full
+  keyframe rate, against I6r1 (`outputs/objreplay/I6r1_all`).
+- Scored with `scripts/analyze_ellipsoids.py`, paired per instance.
+- Dev scenes: 00800, 00808, 00821. Test scenes: 00873, 00878, run once.
+- **Disclosure:** the offline knobs (erosion, pad, DBSCAN, the overlap
+  thresholds) were chosen before this run, by a diagnostic that fused each
+  I6r1_s5 track's points over all five scenes. The test scenes had therefore
+  been looked at once.
+
+**Pre-registered criteria.**
+- **F1 (`fuse` alone):**
+  - median IoU at least +0.05;
+  - median centre error at least 15% lower than I6r1;
+  - paired p < 0.05.
+- **Association/merge arms:** extra/inst at least 15% below F1, paired
+  p < 0.05.
+- **Guardrails** against I6r1:
+  - purity falls by at most 1 pt;
+  - YCB centre error is not worse;
+  - YCB mapped at most 1 fewer;
+  - time at most 1.5×.
+- At most 3 dev rounds.
+
+**Dev**, 930 instances (`outputs/objreplay/_F12_dev.txt`, `_F2abl_dev.txt`,
+`_F3_dev.txt`):
+
+| arm | tracks | extra/inst | centre med (m) | IoU med | purity | YCB centre | YCB mapped | ms/kf* |
+|---|---|---|---|---|---|---|---|---|
+| I6r1 | 3908 | 2.617 | 0.298 | 0.254 | 0.929 | 0.020 | 20/20 | 193 |
+| F1 `fuse` | 3800 | 2.535 | 0.226 | 0.372 | 0.931 | 0.019 | 20/20 | 242 |
+| F2 = F1 + `xlabel_overlap=0.7` + merge (0.7/0.3) | 3038 | 1.840 | 0.223 | 0.368 | 0.915 | 0.022 | — | 240 |
+| F2a = F1 + `xlabel_overlap=0.7` | 3341 | 2.099 | 0.214 | 0.378 | 0.927 | 0.019 | 20/20 | 223 |
+| F2m = F1 + merge (0.7/0.3) | 3113 | 1.904 | 0.214 | 0.367 | 0.920 | 0.019 | 20/20 | 237 |
+| F3s = F2a + merge (0.85/0.5) | 3148 | 1.935 | 0.223 | 0.379 | 0.923 | 0.019 | — | 262 |
+| F3m = F2a + merge (0.85/0.3) | 3080 | 1.878 | 0.223 | 0.369 | 0.919 | 0.022 | — | 263 |
+
+\*Replays ran two or three at a time, so these times are relative only. Run
+alone on 00800 at stride 5: I6r1 188 ms/kf, `fuse` 240 ms/kf (1.27×).
+
+- **Round 1.**
+  - F1 passes. Paired against I6r1: centre −0.009 m (p = 6e-10), IoU
+    +0.032 (p = 6e-28). The difference of the arm medians is +0.118 IoU and
+    −24% centre.
+  - F2 cuts extra/inst by 27% against F1 but fails the purity guardrail
+    (−1.4 pt).
+  - 21 instances lose their own track. About a third are ground-truth
+    granularity (window frame → window, blanket → couch). The rest are wrong
+    merges (door → refrigerator, stairs → box).
+- **Round 2: ablation.**
+  - Association alone (F2a): −17% extra against F1 (p = 6e-33), purity
+    −0.2 pt.
+  - The merge carries the purity cost: F2m −0.9 pt, and centre error paired
+    against F1 is worse (p = 0.018).
+  - F2m's one YCB outlier (banana, 3 m) is a scoring tie, not a bad fit: a
+    mixed track elsewhere holds 2 banana and 2 chair observations.
+- **Round 3: stricter merge.**
+  - F3s removes another 7.8% of extras against F2a (p = 7e-10), at −0.4 pt
+    purity and about +40 ms/kf.
+  - This does not clear the stated bar (clearly beyond F2a without losing
+    purity), so the candidate is **F1 + F2a**, with the merge off.
+
+**Test**, 418 instances (`outputs/objreplay/_Ftest.txt`), run once. F3s was
+included as a reference only.
+
+| arm | extra/inst | centre med (m) | IoU med | purity | YCB centre | YCB mapped | ms/kf* |
+|---|---|---|---|---|---|---|---|
+| I6r1 | 2.325 | 0.172 | 0.388 | **0.935** | **0.013** | 13/13 | 211 |
+| F1 | 2.177 | 0.124 | 0.450 | 0.911 | 0.027 | 13/13 | 299 |
+| F2a | 1.715 | 0.131 | 0.448 | 0.908 | 0.025 | 13/13 | 299 |
+| F3s | 1.553 | 0.131 | 0.451 | 0.906 | 0.025 | 13/13 | 300 |
+
+- **Geometry and duplicates hold up on test.**
+  - F1 paired against I6r1: centre −0.006 m (p = 8e-6), IoU +0.037
+    (p = 4e-10).
+  - F2a: extra/inst −21% against F1, and paired against I6r1 p = 6e-15.
+- **The guardrails do not hold.**
+  - F1 already loses 2.4 pt of purity.
+  - Median YCB centre error doubles, 13 → 27 mm. Paired, +5 mm,
+    p = 0.09 (n = 13).
+
+**Diagnosis**, the single round the stopping rule allows, with no tuning on
+test:
+- **Purity.** Almost all of the loss is one pair in 00873, pillow ← pillow:
+  817 → 1697 impure observations, out of a total rise of 847.
+  - DBSCAN's `eps = 0.1 m` exceeds the gap between touching pillows, so the
+    "largest cluster" spans the pile.
+  - The box grows to cover it, and the 2D association then pulls the
+    neighbouring pillows' detections into the track.
+  - 00878 shows the same pattern on a smaller scale (pillow ← couch,
+    pillow ← armchair).
+- **YCB.** The degraded objects are small ones with few views, with the same
+  cause.
+  - The mustard bottle (3 observations) is the clearest: its fused half
+    width in x is 0.137 m against a true 0.042 m, so it absorbed what stands
+    next to it. Its IoU falls from 0.63 to 0.15.
+  - Large or often-seen YCB objects improve: the cracker box's IoU goes
+    0.72 → 0.84 and 0.58 → 0.74, the toy airplane's 0.24 → 0.63.
+- The dev scenes have few such touching piles, so they did not show it.
+
+**Outcome.** Not adopted. The defaults stay off, and every measured arm is
+unchanged (the goldens gained only the new keys).
+- What holds on held-out scenes: fused geometry fixes the undersizing
+  (centre and IoU), and label-tolerant point-overlap association removes
+  about a fifth of the duplicates.
+- Both rest on the cluster step, which joins touching neighbours.
+- Fixes for a new dev round, on fresh scenes or a scene-level split:
+  - an eps tied to the per-view extent, not a fixed 0.1 m;
+  - a cap on how far a refit may grow beyond the union of single-view
+    boxes;
+  - a consensus over per-observation clouds instead of their union.
+- The periodic merge is not worth its purity cost at any threshold tried.
+
+### S82 — report the fused box, associate with the ellipsoid (`fuse_report`)
+
+**Question.** S81's test failure came from feedback, not from the fused
+geometry. With I6r1's association fixed (offline, stride 5, test scenes),
+the same fused box kept purity (0.944 both) and moved IoU 0.396 → 0.492,
+centre 0.178 → 0.129 m, YCB centre unchanged (p = 1). Online, the grown box
+was also what association projected: it pulled in neighbours' detections and
+grew again. Can the map report the fused box while association keeps
+I6r1's ellipsoid, with no new tuned value?
+
+**Mechanism.** `scene_graph.ellipsoid.fuse_report` (off by default):
+- Each associated view's fused points (S81's `fuse_*` values, unchanged) go
+  into a second buffer, `track.fuse_buffer`.
+- The reported box `track.extent` is refit from it.
+- The ellipsoid, its buffer, refine, association and linking run exactly as
+  with the flag off.
+- Merges fold the fused buffers and refit.
+- Snapshots carry `extent` and a 1024-voxel `fuse_vox` summary (both absent
+  with the flag off). `ObjectLayer.extent_of` returns the box.
+- `analyze_ellipsoids.py` now scores `extent` when a replay has one.
+
+**Pre-registered** (S81's F1 bar):
+- Association identical to I6r1 in every episode;
+- median IoU at least +0.05 and median centre error at least 15% lower,
+  paired p < 0.05;
+- YCB centre not worse and YCB mapped unchanged;
+- solo time at most 1.5×;
+- dev, then test once, the `fuse_*` values not touched.
+
+**Dev** (00800, 00808, 00821; 930 instances; `outputs/objreplay/_R2_dev.txt`):
+- **Round 1 (R1):**
+  - Association is identical (22 of 22 episodes, every field), so purity
+    (0.929) and extra/inst (2.617) are unchanged.
+  - IoU 0.254 → 0.352, centre 0.298 → 0.215 m.
+  - One YCB target failed: the toy airplane was reported 5.4 m away. Its
+    track had also taken far detections of a chair (2D association matches
+    in the image, not in depth), and the largest cluster was that chair.
+  - A track of 8 voxels formed no cluster and reported all its points: 1 m
+    deep.
+- **Round 2 (R2), two changes and no new parameter:**
+  - report the cluster nearest the ellipsoid, not the largest;
+  - with no cluster yet, keep reporting the ellipsoid.
+  - The rule was chosen from that one dev case.
+  - Paired against I6r1: IoU +0.026 (p = 8e-29), centre −0.008 m
+    (p = 3e-13).
+  - YCB centre median −3 mm (p = 0.57); airplane 0.26 m; 20/20 mapped.
+
+**Test** (00873, 00878; 418 instances; once; `outputs/objreplay/_R2_test.txt`):
+
+| arm | centre med (m) | IoU med | purity | extra/inst | YCB centre med | YCB IoU med | YCB mapped |
+|---|---|---|---|---|---|---|---|
+| I6r1 | 0.172 | 0.388 | 0.935 | 2.325 | **0.013** | 0.517 | 13/13 |
+| **R2** | **0.135** (−21.5%) | **0.437** (+0.049) | 0.935 (identical) | 2.325 (identical) | 0.027 | **0.553** | 13/13 |
+
+- Paired against I6r1: IoU +0.028 (p = 5e-10), centre −0.005 m (p = 7e-5).
+  For base n_obs ≤ 2: IoU +0.021 (p = 5e-6).
+- Association is identical in all 15 test episodes.
+- YCB centre is paired +5 mm, p = 0.09 (n = 13): the same as S81's F1, so
+  that regression is the fused box itself, not the feedback.
+- Solo time on 00800: 88.8 → 130.7 ms/kf mean (1.47×); p95 266 → 447 ms.
+- Snapshot record: 00821's last episode 69 → 119 MB (+72%), of which
+  `fuse_vox` is 50 MB (median 435 voxels per track, as JSON).
+
+**Diagnosis.** The YCB objects that got worse are small, seen 3 times, and
+stand on something.
+- Bowls and the soup can come out too tall: log y +0.48 to +0.73. Their
+  masks bleed onto the support surface, and touching surfaces are one
+  cluster.
+- The mustard bottle in 00873 takes in its neighbour: log x +1.17, IoU
+  0.63 → 0.15.
+- Large or often-seen YCB objects improve: cracker box 0.72 → 0.84 and
+  0.58 → 0.74; toy airplane 0.52 → 0.59 and 0.24 → 0.63.
+- I6r1's cleaned points (MAD depth filter) suit these few-view small objects
+  better than a raw-mask union.
+
+**Outcome.** Not adopted under the pre-registered rules.
+- IoU missed its bar by 0.001 on test.
+- The YCB-centre guardrail is worse at the median (13 → 27 mm), although
+  not significantly.
+- Everything else holds: association and purity unchanged by construction,
+  centre −21.5%, all YCB mapped, time 1.47×.
+- The open problem is no longer association. It is few-view small objects
+  whose mask touches a support or a neighbour.
+
+**Adopted afterwards, by decision rather than by the bar.** Both misses are
+within noise (IoU 0.001 short; YCB centre +5 mm at p = 0.09), and the gain is
+paired and significant on every object and on the n_obs ≤ 2 bin, so R2 is
+adopted as the ellipsoid variant: `configs/experiment/mfv2_osg_vet_live_ellipsoid_v3.yaml`
+(I6r1 + `fuse_report`). This relaxes the pre-registered rule after seeing the
+test result, and the numbers above are the ones it was decided on.
+- To make the report reach the agent, `objects.linking.reported_geometry`
+  (the box once fitted, else the ellipsoid) now feeds `object_center`
+  (so every `center_of`: goals, approach, stop gate), the scene graph's
+  container footprints, heights and member supports, and the viewpoint
+  ring's radius. Association, presence's "would we have seen it" and refine
+  still read the ellipsoid. With the flag off `extent` is never set, so every
+  other arm is unchanged.
+- Prior map: `outputs/maps_v2_osg_R2`, the pass-1 recording replayed under
+  the preset's overrides (`+replay.snapshots`), obstacle maps copied from
+  `outputs/maps_v2_osg`.
+- Known cost: few-view small objects on a support are reported too tall, and
+  the YCB centre median is 14 mm worse on test.
+
+**Closed loop (seed 42, S78's conditions).**
+- Arm `osg_vet_live_ellipsoid_v3` on `outputs/maps_v2_osg_R2`.
+- VLM, floor LLM and affinity LLM are off; 0 verify calls in all 58
+  episodes. Pass 2 recorded to `outputs/objrec_p2/R2`.
+- The route changes in half the episodes: 29 of 58 keep I6r1's step count.
+
+| (58 paired) | V0 | R2M4 | I6r1 | R2 (v3) | R2 vs I6r1 |
+|---|---|---|---|---|---|
+| success on the object's storey | 36 | 39 | 35 | 36 | 4 better / 3 worse, sign p = 1.00 |
+| first-attempt success | 27 | 27 | 24 | 28 | |
+| FP commits (live) | 53 (38) | 38 (24) | 38 (24) | 39 (25) | p = 0.77; vs V0 p = 0.20 |
+| TRUE / STALE commits | 47 / 31 | 52 / 27 | 45 / 34 | 46 / 29 | p = 0.97 / 0.13 |
+| best stop, horizontal distance (median) | 0.69 m | 0.65 m | 0.68 m | 0.71 m | n = 50, Wilcoxon p = 0.77 |
+| object layer, mean ms per call | | | 262 | 421 (1.61×) | |
+
+| scene | SR I6r1 / R2 | FP I6r1 / R2 |
+|---|---|---|
+| 00800 (n=12) | 8 / 8 | 4 / 7 |
+| 00821 (n=16) | 7 / 8 | 15 / 16 |
+| 00873 (n=14) | 10 / 10 | 8 / 11 |
+| 00878 (n=16) | 10 / 10 | 11 / 5 |
+
+- No trace metric moves significantly against I6r1. The per-scene FP
+  changes go both ways (00878 −6, 00800 +3, 00873 +3).
+- Online the object layer costs 1.61× I6r1's time, over the 1.5× guardrail
+  (offline, solo: 1.47×). Wall time 4.5 h → 6.7 h for the 4 scenes. Other
+  containers shared the GPU during this run, so part of that may be
+  contention; it was not re-measured solo.
+
+**Reading.** The offline geometry gain (IoU +0.049, centre −21.5%) does not
+become a closed-loop gain on this seed, as with I6r1 in S78. No navigation
+claim is made. v3 stays the adopted geometry variant, by the user's decision;
+its online cost is the open item.
+
+### S83 — searching beyond ASCENT: the baseline, where it loses, and what each addition could act on
+
+**Question.** The default arm is a transcription of ASCENT (S71, 63/100) and
+S72–S76 moved its failures between STOP and timeout without removing them.
+Before adding anything: where exactly are the 35 failures, and for each
+proposed addition — a storey belief (M1), finding and surviving stairs (M2),
+inspecting the object layer's candidates (M3), a room posterior (M4), a
+deadline stop (M5) — how many episodes could it act on at all?
+
+**Setup.**
+- `data/priors/hm3d_floor_prior.json` did not exist on this machine
+  (`python scripts/make_priors.py --ascent relative_work/ascent`); the v1
+  episodes were downloaded. Both are what S71 had.
+- Baseline: `python scripts/run_eval.py eval.behaviour_log=true
+  agent.search.trace=true agent.osg_world_model=true
+  eval.record_object_frames_dir=objrec output_dir=outputs/s83_baseline_v0`.
+  The OSG world model is attached with its default ellipsoid ("V0") only so
+  its keyframes are recorded (16 GB) for S84; `ascentnav` never reads it.
+- `agent.search.trace` adds trace columns and no behaviour: three smoke
+  episodes with it on, off, and off again gave identical action sequences
+  (`outputs/_smoke_s83_{plain,plain2,trace}`), and the first three episodes of
+  the 100 match them too.
+- `scripts/analyze_objectnav_search.py` (new) gives every episode exactly one
+  class from the trace and the dataset's goal geometry, pairs two runs, and
+  holds the offline replays below. An instance is "in view" by the S71 rule
+  (3 m, ±40°) and only while the agent stands on its storey.
+
+**Baseline: 65/100, SPL 0.366** (`outputs/s83_baseline_v0`; S71 was 63,
+native ASCENT 65).
+
+| class | n | same-floor | cross-floor |
+|---|---|---|---|
+| success | 65 | 61 | 4 |
+| cross-floor, never on the goal's storey: no stair toward it on the map | 4 | | 4 |
+| ... stair mapped, no climb started | 5 | | 5 |
+| ... climbs started, none ended there | 8 | | 8 |
+| saw → wrong STOP | 5 | 5 | |
+| saw → near miss (STOP within 1 m of a viewpoint) | 2 | 2 | |
+| saw → timeout | 4 | 3 | 1 |
+| never saw → STOP | 4 | 4 | |
+| never saw → timeout | 3 | 3 | |
+
+- Same-floor 61/78, cross-floor 4/22. Reached the goal's storey: 5 of 22, and
+  4 of those 5 succeeded. **17 of the 35 failures never stood on the goal's
+  storey.**
+- SAW 76, conversion given SAW 0.855, median first-SAW step 58; committed 89,
+  P(success | committed) 0.719; 40 give-ups; 10.8% of all steps in climb mode
+  (6.0% on same-floor episodes).
+- STOP came from a commit 80 times (64 succeeded) and from the walk to a
+  staircase twice (0): a PointNav STOP raised there ends the episode
+  (`_navigate_stair_if_unexplored_floor`, the reference's `:847`).
+
+**Noise floor.** The 21 cross-floor episodes again, same config
+(`outputs/s83_baseline_v0_xfloor_rerun`): 4/21 against 4/21, **0 episodes
+flipped** (McNemar p = 1.0), reached the goal's storey 4 against 5. A change
+on this subset has to exceed 0 flips in success and ±1 in storeys reached.
+
+**Climbing is where the cross-floor episodes go.** 60 climb attempts:
+
+| how the attempt ended | n |
+|---|---|
+| changed the agent's height by ≥ 1.5 m | 8 |
+| "arrived" (left the stair map after its centroid) within 0.5 m of where it began | 11 |
+| "arrived" having gained 0.5–1.5 m | 15 |
+| stalled on the stairs (`paused` 30) below 0.5 m gained | 16 |
+| stalled after gaining more than 0.5 m | 8 |
+| never reached the stair centroid (2 of these are the climb STOPs) | 3 |
+
+- **No single attempt covered a storey.** The 8 that moved the agent ≥ 1.5 m
+  moved it 1.5–1.8 m, to a landing; the storeys here are 2.6–3.4 m apart
+  (agent base heights, from the traces):
+
+  | scene | standing levels (m) | landings |
+  |---|---|---|
+  | 6s7QHgap2fW | 0.10 / 2.90 | |
+  | XB4GS9ShBRE | 0.00 / 2.80 | |
+  | bxsVRursffK | −2.98 / 0.02 | −1.21 |
+  | cvZr5TUy5C5 | −2.93 / 0.07 | |
+  | mL8ThkuaVTM | −2.58 / 0.02 / 2.82 | 1.43 |
+  | p53SfW6mjZe | −3.00 / 0.00 / 3.40 | −1.15 |
+  | qyAac8rV8Zk | 0.02 / 3.22 | 1.69 |
+  | q3zU7Yy5E5s | 0.04 / 2.64 | |
+  | wcojb4TFT35 | 0.39 / 2.79 | |
+
+  A full transition is a relay: qyAac8rV8Zk ep 0 gained 1.67 m at step 212,
+  then 1.33 m at 283; mL8ThkuaVTM ep 0 went −0.44, −1.40 and walked the rest
+  while "exploring". Any rule that calls a climb failed for not covering a
+  storey would call every climb failed.
+- **Phantom storeys.** 31 times the agent changed storey in its own books; 11
+  of those left it within 0.5 m of the height it started at, in 7 episodes
+  (XB4GS9ShBRE ep 0 twice, 4ok3usBNeis ep 0 three times, in single-level
+  svBbv1Pavdk three 28–30-step "climbs" that gained 0.00 m). Each one throws
+  the storey's map away and re-explores it from an opening scan. The
+  controller logs these as `climb_ok`.
+- The 25 stalls at `paused` 30: turning left and right in place 8, forward
+  blocked 7, wandering 10. bxsVRursffK ep 2 spent 398 steps on 6 attempts.
+- Per attempt, roughly 13% (8 of 60) gain a landing's height.
+- On the stairs themselves (steps with the flight reached, split into runs):
+  the 28 runs that hit `paused` 30 are 1086 steps, 74% of them turns, 42% of
+  those turns undoing the one before, and 85% of the forward actions moving
+  the agent less than 5 cm. The 34 runs that did not stall: 42% turns, 3%
+  reversals, 54% of forwards blocked. A stalled agent is pinned and turning,
+  not walking the wrong way.
+
+**What each addition could act on** (`--storey`, `--diagnose`,
+`--candidates`):
+
+| addition | measured on the baseline | decision |
+|---|---|---|
+| M1 storey belief | the rule at OSG's ratio 1.8 asks 8 of 61 same-floor successes to leave before their first sighting — over the bar of 3. One sweep, as pre-registered: 2.5 → 6, 3.0 → 6, **4.0 → 3**, 5.0 → 3. At 4.0 it asks toward the goal's storey in 4 of the 5 "stair mapped, never climbed" episodes and 9 of the 17 that never got there. `a_f` = 1.5 m² per live frontier (fitted on 20 exhausted storeys); steps needed 50 (a storey-changing climb 37.5 + first sighting to STOP 12) | built, ratio 4.0 |
+| M2a stairs never mapped (4) | RedNet alone had stairs in view in 1 of the 4; the detector in 4, for 1–4 frames | not built: the union mask would help at most 1 |
+| M2b climbs that go nowhere | 10 episodes with 2+ climbs that changed nothing (6 cross-floor); 11 phantom arrivals | built |
+| M3 inspect the object layer's candidates | S84's V0 replay: 343 target tracks, 166 true. `presence.p` is 0.82 for every one (AUC 0.50); `evidence` ranks true above false with AUC 0.71, `best_score` 0.75. At the pre-registered threshold (≤ 1 false place per episode: evidence 0.5) two failed episodes held a true track the baseline never committed to, with 50 steps left; the bar was 3 | not built |
+| M4 room posterior | of the 7 that never had the target in view, 4 are STOPs on a false detection inside 106 steps; in the 3 timeouts the chosen frontier lay toward the target 255/307, 211/418, 88/187 times, with 13–28% of forward steps blocked | not built: not a ranking failure |
+| M5 deadline stop | one failed episode gave up a commit on a true instance; the bar was 2 | not built |
+
+- In the 11 same-floor failures that had the target in view, the 0.8 detector
+  never fired while it was in view in 6. The two near misses
+  (wcojb4TFT35 ep 4 at 0.16 m, 5cdEh9F2hJL ep 3 at 0.30 m) both committed to
+  the true target — S84's subject.
+
+**Things found on the way** (none changed in the reference path):
+- The transcription asks the floor prior under the COCO name
+  (`get_floor_probabilities(self.target_coco, …)`), the json is keyed by HM3D
+  name: sofa, tv_monitor and plant read zeros, as they do in the reference
+  (which prints 0.0%). M1 reads `floor_table(prior, self.target, n)`.
+- Habitat scores on a navmesh recomputed for the agent, not the shipped
+  `.basis.navmesh`; `eval_stop_geometry.py` reproduces it exactly (S84).
+- The object recording's `prior.json` has an empty `scene`, so
+  `+replay.scenes` cannot subset an ObjectNav recording; use a directory of
+  symlinks.
+- `explored_m2` in the trace is not monotone (a storey switch starts a new
+  map).
+
+### S84 — does the ellipsoid's size and centre move where the agent stops? (V0 against A)
+
+**Question.** `ascentnav` stops at the nearest point of ASCENT's own point
+cloud and never reads the ellipsoid, so switching V0 for A in the default arm
+cannot move a stop. To ask whether ellipsoid accuracy matters, the ellipsoid
+has to choose the stop point: OSG's own rule, the standoff point
+`horizontal radius + approach_standoff_m (0.75)` back from the centre along
+the line to the agent (`agent/approach.py:_standoff_goal`). A centre error
+shifts that point; a size error changes how far back it is.
+
+**Setup.** No new navigation run. The baseline's recorded keyframes
+(`outputs/s83_baseline_v0/objrec`, S83) replayed through the object layer
+twice with `+replay.target_log=true`: V0
+(`outputs/s83_baseline_v0/replay_v0`, IDENTICAL to the live layer in all 100
+episodes) and A, `+experiment=objsearch_ellipsoid_a`, the S82 block
+(`outputs/s83_baseline_v0/replay_a`). Then
+`scripts/eval_stop_geometry.py offline` (E1, CPU): for every true instance
+the agent had a target track within 1.5 m of, depart from the step the
+baseline committed to it (or first had it in view), compute each geometry's
+stop point, snap it to the navmesh, and score it by Habitat's rule
+(geodesic to the nearest viewpoint ≤ 0.1 m). The scorer reproduces
+Habitat's own `distance_to_goal` at the baseline's 100 stops to 0.000 m
+(100 of 100 verdicts agree). Output `outputs/s84_stop/stop_offline.json`.
+
+**E0, the ceiling.** 2 baseline failures stopped near the true target
+(wcojb4TFT35 ep 4 at 0.16 m, 5cdEh9F2hJL ep 3 at 0.30 m), both committed to
+it. Every other stopping failure stopped beside something else: an identity
+problem, not a geometry one.
+
+**E1 (138 samples, 70 committed, 68 in view only, 77 episodes):**
+
+| geometry | n | stop point within 0.1 m of a viewpoint |
+|---|---|---|
+| ASCENT's nearest point (what the baseline did) | 70 | 92.9% |
+| A, the track at the departure step | 113 | **92.0%** |
+| A, the track at episode end | 112 | 92.0% |
+| true centre + annotated box | 138 | 84.8% |
+| V0, the track at the departure step | 115 | **81.7%** |
+| V0, the track at episode end | 114 | 85.1% |
+
+- **A against V0, paired (113): 104 against 93, only-A 14, only-V0 3,
+  McNemar p = 0.013**; distance to viewpoint lower for A (Wilcoxon p < 0.001).
+  At episode end the gap narrows (102 against 95, p = 0.14): V0's later
+  observations pull it in, A is right earlier.
+- A against ASCENT's own rule (68): 62 against 65, p = 0.38. A against the
+  true geometry (113): 104 against 105, p = 1.0.
+- Dose-response on the true geometry: centre moved 0.1 m 85.2%, 0.2 m 84.2%,
+  0.3 m 80.9%, 0.5 m 73.3%; radius ×0.5 89.1%, ×1 84.8%, ×2 39.9%. V0's
+  centre error (0.289 m on the test scenes) sits where the curve starts to
+  fall; A's (0.135 m) is on the flat part. Size matters more than centre:
+  an ellipsoid twice too large halves the rate, because the standoff grows
+  with the radius.
+- The true box scores below A because an annotated box includes parts the
+  camera never saw, so its radius is larger; the ×0.5 row agrees.
+
+**E2, the approach walked** (`scripts/eval_stop_geometry.py approach`,
+`outputs/s84_stop/stop_approach.json`): the agent placed at each sample's
+departure pose and driven by ASCENT's point-goal policy to each geometry's
+stop point (≤ 100 steps, STOP on arrival), Habitat scoring the stop.
+Collisions, the policy's own error and a stop point the walk cannot reach are
+now in it; the offline verdict agrees in 104–122 of each geometry's samples.
+
+| geometry | n | Habitat success |
+|---|---|---|
+| ASCENT's nearest point | 70 | 90.0% |
+| A at the departure step | 113 | **89.4%** |
+| true centre + box | 138 | 77.5% |
+| V0 at the departure step | 115 | **76.5%** |
+
+- **A against V0, paired (113): 101 against 87, only-A 18, only-V0 4,
+  McNemar p = 0.004** — wider than offline (p = 0.013).
+- A against ASCENT's rule (68): 57 against 63, only-ASCENT 6, only-A 0,
+  p = 0.031 — walked, A is now measurably *below* the rule the baseline uses.
+- V0 against the true geometry (115): 88 against 100, p = 0.036; A against
+  it (113): 101 against 98, p = 0.58.
+
+E1 and E2 agree on the direction and the ranking: V0 ≈ true box < A ≤
+ASCENT's nearest point.
+
+**The object layer as a candidate source (M3), again with A.** 267 target
+tracks (V0 343), 105 within 1.5 m of a true instance (166): A merges
+duplicates. `evidence` ranks true above false with AUC 0.783 (V0 0.710),
+`n_obs` 0.769 (0.656); `presence.p` is still 0.82 for every track. But no
+failed episode holds a true track the baseline did not commit to with 50
+steps left at any threshold (V0: 2 at τ 0.5): M3 stays unbuilt.
+
+**Reading.** Yes: the ellipsoid's accuracy moves where a stop rule built on
+it stops, offline and walked. S82's A lifts that rule by 11–13 points over
+V0, from below the true annotated box to level with it, and the dose-response
+says why — V0's centre error is where the curve starts to fall, and a radius
+too large costs most of all. But no ellipsoid rule beats ASCENT's
+nearest-point rule (walked, A is 6 samples below it), so the pre-registered
+bar for E3 (an ellipsoid rule ≥ 3 samples better) is not met and no
+full closed-loop run was made. On `ascentnav` the stop geometry's ceiling is
+2 episodes (E0); this matters to the OSG pipeline (`nav_agent`), which does
+stop on its geometry, and is the measured case for A there.
+
+### S85 — the storey belief and the climb judged by its height, live (M1 + M2b), and the landing relay (M2c)
+
+**Question.** S83 found 17 of 35 failures never stood on the goal's storey,
+and built two of its additions: M1 (a storey belief that may ask for the
+staircase, ratio 4.0) and M2b (an arrival on the level it began is a failed
+attempt; two of those ban that direction for 125 steps), plus the guard that
+turns a point-goal STOP on the way to a staircase into FORWARD. Do they get
+the agent onto the goal's storey, and does that become success?
+
+**Pre-registered gate** (21 cross-floor episodes, `eval=scenes20_crossfloor`):
+reached the goal's storey 5 → ≥ 10, beyond the noise floor (S83 rerun: 0
+success flips, ±1 storey). Then 100 episodes: same-floor successes may drop
+by at most 2, same-floor climb-mode share may rise by at most 3 points.
+
+**Flags off is the reference.** Three smoke episodes with every flag off
+matched the earlier smoke action for action, before M1/M2b went live
+(`outputs/_smoke_s83_m1off`) and again after M2c was added
+(`outputs/_smoke_s83_m2coff`).
+
+**M1 + M2b on the 21** (`+experiment=objsearch_storey`,
+`outputs/s85_storey_xfloor`):
+
+| | baseline | M1 + M2b |
+|---|---|---|
+| success | 4 | 6 (+3 / −1, McNemar p = 0.63) |
+| reached the goal's storey | 5 | **10** (5 better, 0 worse, sign p = 0.06) |
+| climb attempts / ending on the goal's storey | 33 / 6 | 55 / 17 |
+| climb-mode steps | 14.3% | 43.9% |
+| SPL | 0.100 | 0.133 |
+
+Gate passed. The wins: bxsVRursffK ep 0 and qyAac8rV8Zk ep 4 (never climbed →
+success), mL8ThkuaVTM ep 2 (climb failed → success); the loss mL8ThkuaVTM
+ep 0 (success → never saw → STOP). The cost is time: three times as many
+steps on the stairs. Six episodes still ended "climb failed", over the bar
+of 3 the plan set for M2c.
+
+**Why climbs fail (baseline traces).** On the stairs, the 28 runs that
+stalled were 74% turns, 42% of them undoing the previous turn, 85% of
+forwards not moving: pinned and turning. And ASCENT treats each landing as a
+storey and decides afresh there, often to go back (mL8ThkuaVTM ep 2: down to
+its landing and back six times); a climb that stalls on a landing
+re-initialises the storey it left (F5), so the agent explores that map from
+the landing and walks back down (bxsVRursffK ep 1, twice).
+
+**M2c, the landing relay** (`agent.search.climb_relay`, `climb_storey_m`
+1.8 = OSG's `floor.new_level_m`; `+experiment=objsearch_relay`). A stall
+≥ 0.5 m from where the attempt began is an arrival; from a landing the next
+flight the same way comes before any frontier and the way back is refused
+until 1.8 m is covered, 125 steps pass, or the way on is banned. Three
+rounds, as the plan allows:
+
+| round | change | success | goal storey | SPL | mean steps | vs M1+M2b |
+|---|---|---|---|---|---|---|
+| 1 `s85_relay_xfloor` | as above | 5 | 10 | 0.156 | 292 | +3 / −4 |
+| 2 `s85_relay2_xfloor` | a dead-end landing is left by its flight, not STOPped on (2 of round 1's losses were `explored_out` STOPs on a landing with no frontier) | 5 | 11 | 0.156 | 324 | +3 / −4 |
+| 3 `s85_relay3_xfloor` | a stall arrival always gets its opening scan, and passive entry waits until the agent has stepped off the flight it stalled on (round 2: qyAac8rV8Zk ep 4 reached its goal storey and slid straight back down) | 6 | 11 | 0.188 | 313 | +3 / −3 |
+
+Against the baseline, round 3 reaches the goal's storey in 11 against 5 (6
+better, 0 worse, sign p = 0.031), but against M1 + M2b it is 11 against 10
+with 6 successes each: the +1 is inside the noise floor. **Not adopted**; the
+flag and preset stay so this can be re-run. The 3-for-3 swaps are the same
+episodes in every round (bxsVRursffK ep 0/1, mL8ThkuaVTM ep 0/2,
+wcojb4TFT35 ep 3, p53SfW6mjZe ep 4): on these scenes which storey an episode
+ends on is decided by small differences early in the climb, and n = 21 can
+not separate two arms that both reach about half the goal storeys.
+
+**100 episodes, M1 + M2b** (`outputs/s85_storey_100`, `scenes20_ep0to4`):
+
+| | baseline | M1 + M2b |
+|---|---|---|
+| success | 65 | **67** (+5 / −3, McNemar p = 0.73) |
+| SPL | 0.366 | 0.371 |
+| same-floor success | 61 / 78 | 60 / 78 |
+| cross-floor success | 4 / 22 | 7 / 22 |
+| reached the goal's storey | 5 | **11** (6 better, 0 worse, sign p = 0.031) |
+| SAW episodes | 76 | 81 |
+| climb-mode steps, all / same-floor | 10.8% / 6.0% | 23.2% / **10.7%** |
+
+- Guardrails: same-floor successes −1 (bar −2, met); same-floor climb-mode
+  share +4.7 points (bar +3, **not met**).
+- One episode, q3zU7Yy5E5s ep 4 (a failure in both runs), is 1.5 of those
+  points; without it in either run the rise is +3.2 (5.6% → 8.7%), still
+  just over the bar. In it: 145 guarded STOPs in a 2-step loop — the walk to a staircase
+  the point-goal policy calls reached, STOP guarded into FORWARD,
+  `_get_close_to_stair` gives up, no frontier left, the last resort walks
+  there again. A defect of the guard, fixed afterwards (once per storey and
+  direction; the second STOP goes through, as in the reference). The run
+  above is the unfixed code; the held-out runs (S86) use the fix.
+- The rest is the storey belief asking on same-floor episodes: 11 belief
+  climbs in 5 same-floor episodes, one of which (cvZr5TUy5C5 ep 0, asked at
+  step 45) turned a success into a timeout.
+- Wins: DYehNKdT76V ep 1, bxsVRursffK ep 0 and ep 2, mL8ThkuaVTM ep 2,
+  qyAac8rV8Zk ep 4. Losses: cvZr5TUy5C5 ep 0, mL8ThkuaVTM ep 0,
+  p53SfW6mjZe ep 2.
+
+**Reading.** The addition does what it was built for — the agent reaches the
+goal's storey in 11 cross-floor episodes instead of 5, the one paired metric
+here with p < 0.05 — and 3 more cross-floor episodes succeed. SR moves +2,
+inside the ±3 of n = 100. Getting there costs twice the climbing; on this
+dev set that cost broke the pre-registered same-floor guardrail, by 1.7
+points, a third of it a guard defect now fixed and the rest the belief asking
+on same-floor episodes. The held-out set decides (S86).
+
+### S86 — held-out: M1 + M2b on episodes 5–9 of the same 20 scenes
+
+**Setup.** `configs/eval/scenes20_ep5to9.yaml` (100 episodes, the same 20 v1
+val scenes, episodes never looked at during S83–S85), run once per arm:
+the baseline (`outputs/s86_heldout_base`) and `+experiment=objsearch_storey`
+with the stair-guard fix from S85 (`outputs/s86_heldout_storey`). Both with
+`eval.behaviour_log=true agent.search.trace=true`.
+
+| | baseline | M1 + M2b |
+|---|---|---|
+| success | 58 | **60** (+4 / −2, McNemar p = 0.69) |
+| SPL | 0.267 | 0.276 |
+| same-floor success | 52 / 78 | 53 / 78 |
+| cross-floor success | 6 / 22 | 7 / 22 |
+| reached the goal's storey | 7 | 9 (3 better, 1 worse, sign p = 0.63) |
+| SAW episodes | 71 | 73 |
+| climb attempts | 61 | 100 |
+| climb-mode steps, all / same-floor | 14.1% / 10.4% | 23.0% / 12.4% |
+
+- Guardrails: same-floor successes +1 (bar −2, met); same-floor climb-mode
+  share +2.0 points (bar +3, met). The guard fired 3 times in 100 episodes
+  (145 in one episode on the dev set before the fix).
+- Wins: DYehNKdT76V ep 9, TEEsavR23oF ep 9 (never saw → STOP → success),
+  qyAac8rV8Zk ep 6, wcojb4TFT35 ep 8 (never climbed → success). Losses:
+  mL8ThkuaVTM ep 8 (success → climb failed), p53SfW6mjZe ep 9 (success →
+  timeout).
+- The storey belief asked to climb 64 times; 11 same-floor episodes saw at
+  least one of those climbs.
+
+**Reading.** The held-out set repeats the dev set's direction and size:
+SR +2 on both (65 → 67, 58 → 60), the goal's storey reached more often
+(+6, +2), one same-floor success either way. Pooled over the 200 episodes:
+123 → 127 successes, goal storey 12 → 20, neither SR difference beyond the
+±3 of n = 100. What the addition reliably does is put the agent on the
+goal's storey more often; it turns few of those into successes, because the
+on-stairs controller still fails most attempts (S85: pinned and turning) and
+climbing costs steps. It is safe to switch on — every guardrail holds on
+held-out — but it is not the large SR gain the cross-floor failure count
+suggested, and the 200-episode evidence for an SR effect is weak. The next
+lever on this axis is the on-stairs steering itself, not when to climb.
+
+**Adopted by decision** as the default (`configs/agent/s86.yaml`, selected by
+`configs/config.yaml`), on the consistent direction across both splits and
+every guardrail holding on held-out, not on a significant SR gain. The S71
+arm stays `+experiment=ascentnav` (`agent: s71`); every preset measured
+before S86 composes to what it was measured with. Seven presets moved in the
+fingerprint golden, each in those four switches only, all of them presets
+that inherit the default agent group rather than name one: the mixins
+`osg_unified_pipeline` and `mfv2_dataset`, the harness checks `nav2_habitat`
+and `floor_schedule_habitat`, the robot presets `stretch3_map` and
+`stretch3_search` (which run `nav_agent`, where the switches are never read),
+and `objsearch_ellipsoid_a`.
+
+### S87 — the on-stairs controller: step by heading, not by a carrot redrawn every view
+
+**Question.** S85/S86 left the climb itself as the lever: the storey belief
+gets the agent to a staircase more often, but most attempts on the flight
+stall ("pinned and turning"). Why do they stall, and can a sensor-only change
+to the on-stairs controller fix it without touching when to climb?
+
+**Diagnosis** (baseline traces `outputs/s83_baseline_v0`; Habitat's navmesh
+used only to score). 45–52% of on-stairs segments stall. Half of the stalled
+steps are in the walk to the stair mask's centroid: the reference leaves that
+phase only within 0.3 m of the centroid or on a point-goal STOP, and the
+centroid was off the walkable surface by > 0.2 m in 53–67% of them while the
+agent already stood on the stair map 0.5–1.0 m from it. On the flight, the
+carrot (`stairs.carrot_waypoint`, 0.8 m toward the farthest depth pixel, a
+median 4.1 m away, beyond the 5 m clip half the time) was walkable in a
+straight line 29% of the time in stalled climbs against 74% in climbs that
+went through, though some walkable heading was in view 92% of the time. HM3D
+runs with `allow_sliding: false`, so a 0.25 m forward that touches an edge is
+refused outright; the point-goal policy then turns away, the carrot is redrawn
+in the new view and comes with it. The same stall rate shows in the pass-1
+prior maps (prior_v2, 73% of segments) and in OSG's own climb
+(`CROSS_ANCHOR_OBSTACLE_MAP.md` v17–v21: 48 ok / 36 failed of 87), so it is
+the flight, not the transcription.
+
+**Three switches** (`AgentSearchConfig`, all default off; flags off matched
+`outputs/_smoke_s83_trace` action for action, `outputs/_smoke_s87_off`):
+
+- `climb_mount_m` — standing on the stair map within this distance of the
+  stair target also starts the climb (once per attempt).
+- `climb_heading_memory` — on the flight, step by one of the twelve headings
+  the agent can face (`navigation/search/climb.py:HeadingMemory`): a forward
+  the simulator refuses closes that heading at that 0.1 m spot; one that
+  gains height the attempt's way keeps the heading; one that loses height
+  closes it at the spot left and the spot reached and turns the agent round;
+  a level one chooses again, nearest the carrot's bearing. The goal heading is
+  held while turning.
+- `climb_carrot_free` — the carrot aims at the farthest direction whose first
+  0.8 m the depth image shows clear of anything above a 38° flight
+  (offline on the recorded stalls: walkable 21% → 35%).
+
+**The probe** (`scripts/probe_stair_climb.py`). Replays a recorded run's
+actions, snapshots the agent and simulator at the start of every climb
+attempt, and lets each arm act from the identical state until the attempt is
+over (cap 200 steps). The reference arm reproduced the recorded outcome in
+64 of 65 dev attempts. An attempt "went its way" when it ended off the flight
+≥ 0.5 m from where it began **in the attempt's own direction**. Round 1 scored
+|Δy| ≥ 0.5 and was wrong: in mL8ThkuaVTM ep 2 the reference walked several
+"down" attempts back UP 0.74 m, onto the storey it came from, and |Δy|
+counted them as successes.
+
+| dev, 65 attempts | round 1 (rescored) went / wrong way | round 2 went / wrong way | round 2 vs ref |
+|---|---|---|---|
+| reference | 23 / 7 | 23 / 7 | — |
+| mount | 22 | 23 / 4 | 0 better, 0 worse |
+| heading | 17 (0 / 6, p = 0.031) | **26 / 0** | 3 better, 0 worse, p = 0.25 |
+| mount + heading | 17 | 26 / 0 | 3 / 0 |
+| mount + heading + free | 20 | 26 / 0 | 3 / 0 |
+
+Round 1's two defects, found with `--steps` on mL8ThkuaVTM ep 2: the mount
+fired at the stair mask's edge and the next step off it was an "arrival"
+(4 steps, |Δy| ≤ 0.18); the heading memory closed a wrong-way heading only in
+the 0.1 m spot it left, so the agent walked the flight back one spot at a
+time, and it chose again after every forward, dropping headings that were
+working for the carrot's bearing into a wall. Round 2: leaving the stair map
+within 0.5 m of the mount height undoes the mount (`climb_unmounted`); a
+forward that climbed keeps its heading; a wrong-way one closes it at both
+spots and turns round.
+
+**No round 3.** Of the heading arm's 33 failed attempts, 20 never rose
+0.15 m, 14 of them in two scenes where the stair map, not the stepping, is
+wrong: in 4ok3usBNeis ep 0 the "down" blob (160 px) lies 2.2 m from the real
+head of the flight and the agent turns in place on it; in DYehNKdT76V ep 1/4
+the agent enters the flight's footprint from underneath, with its upper half
+overhead and the foot 3 m away. Of the rest, in bxsVRursffK ep 1 and
+qyAac8rV8Zk ep 0 the reference walks an "up" attempt 0.5–0.7 m down before
+the heading memory takes over (it turns round and returns to the start level;
+the reference went on down a storey), and four mL8ThkuaVTM attempts climb
+real 0.33–0.47 m flights the 0.5 m bar does not count. None is a heading
+defect. Mount and free carrot added nothing and are **not adopted**; the flags
+stay, default off.
+
+**Live.** `+experiment=objsearch_climb` = the default arm (`agent: s86`) +
+`climb_heading_memory`, nothing else. Pre-registered as for S85: on the 21
+cross-floor episodes, the goal's storey reached no less than the default,
+success at most 1 lower, more climbs ending on the goal's storey; then 100
+episodes with the same-floor guardrails (successes −2 at most, climb-mode
+share +3 points at most).
+
+| | 21 cross-floor: s86 `s87_s86_xfloor` | + heading `s87_climb_xfloor` |
+|---|---|---|
+| success | 6 | 8 (+3 / −1, p = 0.63) |
+| reached the goal's storey | 10 | 12 |
+| climbs ending on the goal's storey | 17 | 19 |
+| episodes whose storey changed in belief only | 4 | 0 |
+| SPL | 0.133 | 0.237 |
+
+Gate passed. The 3-for-1 swaps are S85's usual suspects (bxsVRursffK ep 1,
+mL8ThkuaVTM ep 0, wcojb4TFT35 ep 3; p53SfW6mjZe ep 4).
+
+| 100 episodes | dev: M1+M2b `s85_storey_100` | dev: + heading `s87_climb_100` | held-out: M1+M2b `s86_heldout_storey` | held-out: + heading `s87_heldout_climb` |
+|---|---|---|---|---|
+| success | 67 | **70** (+5 / −2, p = 0.45) | 60 | **63** (+6 / −3, p = 0.51) |
+| SPL | 0.371 | 0.399 | 0.276 | 0.288 |
+| same-floor success (78) | 60 | 61 | 53 | 50 |
+| cross-floor success (22) | 7 | 9 | 7 | **13** |
+| reached the goal's storey | 11 | 13 (3 / 1) | 9 | **16 (7 better, 0 worse, sign p = 0.016)** |
+| storey changed in belief only | 6 | 2 | 9 | 2 |
+| climb attempts | 80 | 71 | 100 | 85 |
+| climb-mode steps, all / same-floor | 23.2% / 10.7% | 18.5% / 6.8% | 23.0% / 12.4% | 21.0% / **16.3%** |
+| mean steps | 204 | 185 | 236 | 217 |
+
+- Against the S83 baseline the dev arm is 65 → 70 (+8 / −3, p = 0.23), goal
+  storey 5 → 13; against the held-out baseline 58 → 63 (+8 / −3, p = 0.23),
+  7 → 16.
+- Dev guardrails met: same-floor successes +1, same-floor climb-mode share
+  −3.9 points. `s85_storey_100` predates the stair-guard fix; without the
+  episode the guard looped in (q3zU7Yy5E5s ep 4) the share still falls
+  8.7% → 5.8% (cvZr5TUy5C5 ep 0: 324 climb steps → 82).
+- **Held-out guardrails not met**: same-floor successes −3 (bar −2) and
+  same-floor climb-mode share +3.9 points (bar +3), 7 same-floor episodes with
+  more climb steps and none with fewer (sign p = 0.016).
+- Which flips the switch caused: it acts only on the flight, so an episode
+  whose two runs first differ at a step neither run was climbing diverged by
+  the LLM, not by the switch. Held-out: all 6 wins and 1 loss (TEEsavR23oF
+  ep 9) first differ on the stairs; the other 2 losses (5cdEh9F2hJL ep 6 at
+  step 14, DYehNKdT76V ep 9 at step 107, both before any climb) do not.
+  Dev: 5 wins, 2 losses on the stairs. Pooled over both splits, 11 wins and 3
+  losses caused on the flight (sign p = 0.057).
+
+**Reading.** The heading memory does what it was built for, on both splits:
+no attempt ends the wrong way on the probe (7 → 0), episodes that believe
+they changed storey without leaving fall from 6 and 9 to 2, and on held-out
+the agent reaches the goal's storey in 16 cross-floor episodes against 9
+(7 / 0, p = 0.016) with cross-floor success 7 → 13. SR moves +3 on each split,
+inside the ±3 of n = 100 (pooled 127 → 133). The cost is on same-floor
+episodes. On held-out the storey belief asked for 34 climbs in 13 same-floor
+episodes against 22 in 11 (dev: 12 in 6 against 11 in 5), while the
+same-floor episodes that ever stood 1.5 m off their start storey went 6 → 5:
+the agent does not leave more often, it is sent to the stairs more often and
+spends longer there. Why the belief asks more is not measured here. Held-out
+same-floor climbing rose 3.9 points and broke the pre-registered guardrail,
+as M1 + M2b's dev run did in S85; of the 3 same-floor losses only one is the
+switch's. It fails the pre-registered rule.
+
+**Adopted by decision** as the default (`configs/agent/s87.yaml` = `agent:
+s86` + `climb_heading_memory`, selected by `configs/config.yaml`), on the
+cross-floor gain on both splits, accepting the held-out same-floor cost.
+`+experiment=objsearch_climb` pins `agent: s87`; `objsearch_storey` and
+`objsearch_relay` now pin `agent: s86`, so S85/S86 compose to what they were
+measured with. The same seven presets as at S86 moved in the fingerprint
+golden, each in that one switch (`osg_unified_pipeline`, `mfv2_dataset`,
+`nav2_habitat`, `floor_schedule_habitat`, `stretch3_map`, `stretch3_search`,
+`objsearch_ellipsoid_a`). The next lever is
+the other half of the trade, the storey belief's asks on same-floor
+episodes, not the stepping. The held-out split has now been read twice
+(S86, S87); a further change judged on it is no longer held-out.
+
+### S88 — model calls: fewer and concurrent, same actions
+
+A profile of one S87 episode (XB4GS9ShBRE ep 3, 150 steps, 67 s) spent
+228 ms a step waiting on the five servers, called one after another (51% of
+the episode; the synchronous LLM 18%, CPU mapping 27%). Two of those calls
+returned work nothing reads:
+
+- **MobileSAM on every admitted D-FINE box.** All 41 vocabulary classes were
+  masked; ASCENT keeps the target alone (`_filter_target`). 5 of 121 MobileSAM
+  calls in that episode were the target's.
+- **GroundingDINO stairs on every step.** The obstacle map reads the detector
+  mask only beside more than 20 RedNet stair pixels (`obstacle_map.py:527`),
+  and 89.4% of 40 219 S87 steps had 20 or fewer.
+
+`agent.speed.*` (`osg/core/config/agent.py:AgentSpeedConfig`, all on by
+default):
+
+| switch | what changes |
+|---|---|
+| `sam_target_only` | only the target's boxes (plus the stair labels, when there is no stair detector) go to MobileSAM; the rest carry their box as the mask |
+| `lazy_stair_detector` | RedNet runs first; with no RedNet stairs the GroundingDINO + MobileSAM stair call is skipped |
+| `parallel_servers` | the BLIP-2, RAM++ and stair requests go out on worker threads while D-FINE runs; each reply is read where the serial loop made the call |
+
+**Identity, 3-episode smoke** (`outputs/_smoke_s88_off` all three off vs
+`outputs/_smoke_s88_on` defaults; S87 arm, verification off): all 3 episodes
+take IDENTICAL actions (150 / 242 / 101 steps, success 1 / 0 / 1). Every
+`step_trace` field matches except `stair_det_px` on 10 of 493 steps, and
+every agent stat except `stair_mask_frames`. Both describe the skipped
+stair calls, which `stair_det_skipped` now counts (367 of 493 steps). With
+the switches off, the trace and stats are as before.
+
+**Time**: 209 s → 146 s for the 3 episodes (68.6 → 47.0, 98.7 → 69.9,
+41.8 → 28.9 s; −30%), 0.42 → 0.30 s a step including the synchronous LLM.
+Unit tests: `tests/unit/test_navigation_speed.py` (D-FINE mask labels; a
+stub-model step loop with the switches on and off that must produce the same
+actions, gate cosine, obstacle, stair, value and object maps). The
+fingerprint golden moved for all 149 presets, and with `agent.speed` removed
+every one hashes to its old value.
+
+### S89 — the LLM ranker removed, with RAM++ and Places365
+
+`+experiment=objsearch_no_llm` = the default `agent: s87` with
+`exploration.ranker: none`, `exploration.ram_tags: false` and
+`scene_graph.room_classifier: none`. This is not a code change. With no LLM,
+`_chat` answers "-1", ASCENT's failure value, so each multi-frontier decision
+takes the value map's top frontier. The other planner rules are unchanged,
+and RAM++ and Places365 only wrote the prompt. `llm_multi_floor` is off in
+the default, so the LLM never chose storeys. S73 had found the ranker inert
+when asked more often; asking it never had not been measured.
+
+**Pre-registered:** paired against S87, not adopted below 68 on dev, or if
+same-floor or cross-floor successes each fell by more than 2. Only episodes
+where S87's LLM overrode the value ranking (`rank_overrides > 0`) can change.
+If dev passed, held-out would be read under the same rule (its third read).
+
+| | dev S87 | dev no LLM | held-out S87 | held-out no LLM |
+|---|---|---|---|---|
+| run | `s87_climb_100` | `s89_nollm_100` | `s87_heldout_climb` | `s89_heldout_nollm` |
+| success | 70 | 70 (+2/−2) | 63 | 62 (+4/−5) |
+| same / cross floor | 61 / 9 | 62 / 8 | 50 / 13 | 51 / 11 |
+| SPL | 0.399 | 0.394 | 0.288 | 0.290 |
+| SAW episodes | 84 | 82 | 76 | 72 |
+| median first-SAW step | 62.5 | 71 | 104 | 85.5 |
+| climb-mode steps, same-floor % | 6.8 | 5.7 | 16.3 | 13.3 |
+| wall time, 100 episodes | 2.37 h | 1.08 h | 2.89 h | 1.28 h |
+
+Both splits pass; held-out cross-floor −2 sits on the bar. Pooled over 200
+episodes: 133 → 132 (+6/−7), cross-floor 22 → 19, same-floor 111 → 113. Every
+episode that flipped had an S87 override, and every one diverged early (step
+13–60 on held-out) on a different frontier, before any climb. The three
+held-out "success → climb failed" episodes are a different path to the
+stairs, not a different climb. The first-sighting step moves both ways (+8.5
+dev, −18.5 held-out), so the ranker is not finding the target sooner.
+
+**Reproducibility:** 52 of the 53 dev and 42 of the 45 held-out
+no-override episodes take IDENTICAL actions. The dev exception (svBbv1Pavdk
+ep 1) is run-to-run noise. At step 363 both runs detect the target with the
+same score and box, and only the S89 run's object map accepts the cloud. Re-run
+alone (`outputs/_s89_svBb_*`), the no-LLM arm (speed on and off, IDENTICAL to
+each other) and S87 all reject it. S87's re-run also departs from its own
+100-episode run at step 370. Borderline cloud acceptance flips between runs
+in either arm.
+
+**Reading:** the ranker adds nothing measurable (pooled −1 of 200, inside
+noise), and costs half the wall time plus the ollama dependency.
+
+**Adopted** as the default: `configs/config.yaml` selects `exploration: s89`
+(= `s71` + `ranker: none`, `ram_tags: false`) and `scene_graph: default`,
+with `agent: s87` unchanged. `objsearch_no_llm` pins it (its fingerprint is
+unchanged from the measured runs). `objsearch_storey`, `objsearch_relay` and
+`objsearch_climb` now pin `exploration: s71` / `scene_graph: place365`, and so
+do `stretch3_map` / `stretch3_search`: OSG's `nav_agent` reads the room
+layer and the ranker, and the robot runs used both. Five presets that follow
+the ascentnav default moved in the fingerprint golden, each in those three
+keys only: `osg_unified_pipeline`, `mfv2_dataset`, `nav2_habitat`,
+`floor_schedule_habitat`, `objsearch_ellipsoid_a`.
+
 ## Planned — not yet run
 
 ### S29 — re-test the approach re-check with BLIP-2 ITM

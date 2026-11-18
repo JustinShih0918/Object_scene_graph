@@ -52,6 +52,9 @@ from osg.perception.stair_seg import MIN_STAIR_PIXELS
 from osg.planning.escape import ActionHistoryEscape
 
 from .constants import INITIALIZE_TURNS, STAIR_CLASS_ID
+
+# The detector labels the no-stair-detector fallback of `_stair_det_mask` reads.
+STAIR_LABELS = ("stairs", "stair", "staircase", "steps")
 from .depth_filter import filter_depth
 from .geometry import (
     EpisodeAnchor,
@@ -68,6 +71,9 @@ log = logging.getLogger(__name__)
 from .mapping.value_map import ValueMap
 from .perception import tag_scene
 from .planner import GO_DOWN, GO_UP, AscentLLMPlanner, KnowledgeGraph
+from .search.storey import FloorSearchBelief, floor_table, storeys_of, unexplored_beyond
+from .search.trace import step_fields as trace_fields
+from .search.trace import weak_points
 from .stairs import (
     StairController,
     carrot_waypoint,
@@ -203,12 +209,48 @@ class AscentNavAgent:
         self.value_prompt = str(getattr(cfg.exploration, "value_prompt",
                                         "Seems like there is a {target} ahead."))
         self.use_max_confidence = bool(getattr(cfg.exploration, "value_use_max_confidence", False))
+        # `agent.speed.*`: how the served models are called, not what is done
+        # with their replies (`osg/core/config/agent.py:AgentSpeedConfig`).
+        speed = getattr(a, "speed", None)
+        self._sam_target_only = bool(getattr(speed, "sam_target_only", False))
+        self._lazy_stair_det = bool(getattr(speed, "lazy_stair_detector", False))
+        self._pool = None
+        if bool(getattr(speed, "parallel_servers", False)):
+            from concurrent.futures import ThreadPoolExecutor
+
+            self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="ascentnav-model")
+        # `agent.search.*`: additions beyond the reference (`navigation/search/`),
+        # each off by default. `trace` only adds columns to the behaviour log.
+        search = getattr(a, "search", None)
+        self._search_trace = bool(getattr(search, "trace", False))
+        self._stair_stop_guard = bool(getattr(search, "stair_stop_guard", False))
+        self._climb_carrot_free = bool(getattr(search, "climb_carrot_free", False))   # S87
+        self._frame = None                          # the frame being acted on, read only by `agent.search.*`
+        self._storey_min_left = int(getattr(search, "storey_min_steps_left", 0))
 
         self.stats: dict = {}
+        self._base_y = 0.0                          # the pose's height, read only by `agent.search.*`
+        self._storey_belief: Optional[FloorSearchBelief] = None
+        if bool(getattr(search, "storey_belief", False)):          # M1
+            self._storey_belief = FloorSearchBelief(
+                switch_ratio=float(search.storey_switch_ratio),
+                detect_prob=float(search.storey_detect_prob),
+                prior_weight=float(search.storey_prior_weight),
+                frontier_area_m2=float(search.storey_frontier_area_m2),
+                stats=self.stats,
+            )
         self.stairs = StairController(
             agent_radius=float(a.agent_radius),
             burn_on_disable=bool(getattr(a, "stair_disable_burns_map", False)),
             passive_entry=passive, stats=self.stats,
+            verify_climb=bool(getattr(search, "verify_climb", False)),          # M2b
+            same_level_m=float(getattr(search, "climb_same_level_m", 0.5)),
+            fail_cap=int(getattr(search, "climb_fail_cap", 0)),
+            ban_steps=int(getattr(search, "climb_ban_steps", 0)),
+            relay=bool(getattr(search, "climb_relay", False)),                   # M2c
+            storey_m=float(getattr(search, "climb_storey_m", 1.8)),
+            mount_m=float(getattr(search, "climb_mount_m", 0.0)),               # S87
+            heading_memory=bool(getattr(search, "climb_heading_memory", False)),
         )
         kg, floor_prior = _load_priors(cfg)
         self.planner = AscentLLMPlanner(
@@ -251,9 +293,13 @@ class AscentNavAgent:
                                             target_category.replace("_", " "))
         self.step_count = 0
         self.anchor: Optional[EpisodeAnchor] = None
+        self._stair_guarded: set = set()              # (storey uid, direction) the STOP guard has used
+        self._floors_made = 0
         self._floors = [self._new_floor()]
         self._floor_idx = 0
         self.stairs.reset()
+        if self._storey_belief is not None:
+            self._storey_belief.reset()
         self.planner.reset()
         self.scene_graph = SceneGraph()
         if self.world is not None:
@@ -263,6 +309,13 @@ class AscentNavAgent:
         self.detector.set_vocabulary(
             [self.target.replace("_", " ")] + list(getattr(self.cfg.detector, "vocabulary", []) or [])
         )
+        if self._sam_target_only and hasattr(self.detector, "set_mask_labels"):
+            # Only what `_filter_target` keeps, plus the stair labels the
+            # fallback in `_stair_det_mask` reads when there is no stair detector.
+            keep = [self.target.replace("_", " ")]
+            if self.stair_detector is None:
+                keep += list(STAIR_LABELS)
+            self.detector.set_mask_labels(keep)
         # `Ascent_Policy._reset` (:189-220) and `Map_Controller.reset` (:133-180)
         self._pitch_angle = 0                       # hand-tracked, degrees, + = up
         self._done_initializing = not bool(self.cfg.agent.initial_scan)
@@ -275,6 +328,7 @@ class AscentNavAgent:
         self.min_distance_xy = float("inf")
         self.cur_frontier: Optional[np.ndarray] = None
         self._last_dets: List[Detection] = []
+        self._weak: list = []
         self._last_rgb = None
         # S76: the best look the agent has had at the target since the current
         # cloud was built -- (score, rgb, bbox). It is dropped whenever the
@@ -314,7 +368,12 @@ class AscentNavAgent:
             size=MAP_SIZE,
         )
         om._downstair_detector = self.downstair_detector
+        self._floors_made += 1
         return {
+            # Which storey this is, in order of discovery. Recorded, never read
+            # by the control flow: the list INDEX shifts when a storey is
+            # inserted below, so a trace cannot use it as an identity.
+            "uid": self._floors_made - 1,
             "obstacle": om,
             # The world height this storey was walked at, as a running sum and
             # count. Recorded, never read by the control flow -- it exists so a
@@ -402,6 +461,8 @@ class AscentNavAgent:
         depth_n = normalise_depth(frame.depth, self.min_depth, self.max_depth)
         depth_map = filter_depth(depth_n.astype(np.float32), blur_type=None)   # A10, `:230`
         robot_xy, heading = self._pose(frame)
+        self._base_y = float(frame.camera_position[1]) - self.camera_height
+        self._frame = frame
         tf = xyz_yaw_pitch_roll_to_tf_matrix(
             np.array([robot_xy[0], robot_xy[1], self.camera_height]),
             heading, np.radians(-self._pitch_angle), 0.0)   # `:236-238`
@@ -409,19 +470,43 @@ class AscentNavAgent:
         robot_px = om._xy_to_px(np.atleast_2d(robot_xy))
         zeros = np.zeros(frame.depth.shape[:2], np.uint8)
 
+        # --- served-model requests (`agent.speed.*`) ------------------------
+        # Every reply below depends on this frame alone, so with
+        # `parallel_servers` the requests go out together here and each reply
+        # is read where the serial loop made the call -- same inputs, same
+        # order of use. RedNet runs before the stair detector so that an empty
+        # RedNet frame, whose detector mask the map would not read
+        # (`obstacle_map.py:527`), can skip the call (`lazy_stair_detector`).
+        detecting = om._floor_num_steps != 0
+        value_future = ram_future = stair_future = None
+        if self._pool is not None:
+            if self.image_text is not None:
+                value_future = self._pool.submit(self._value_score, frame.rgb)
+            if detecting and self.ram is not None:
+                ram_future = self._pool.submit(self.ram.tags, frame.rgb)
+        seg = self._stair_seg(frame)
+        if (self._pool is not None and detecting and self.stair_detector is not None
+                and not (self._lazy_stair_det and seg is None)):
+            stair_future = self._pool.submit(self.stair_detector.mask, frame.rgb)
+
         # --- object map (`map_controller.py:723-798`) ----------------------
         img_b64 = None
         stair_det_mask = None
         dets: List[Detection] = []
-        if om._floor_num_steps != 0:                        # `:734-735`, A11
+        if detecting:                                       # `:734-735`, A11
             raw = self.detector.detect(frame.rgb)
             dets = self._filter_target(raw)
             self._last_dets = dets
             self._last_rgb = frame.rgb
             self._remember_best_view(dets, frame.rgb)
+            if self._search_trace:
+                self._weak = weak_points(
+                    getattr(self.detector, "last_weak", ()), self.target, depth_map, tf,
+                    self.min_depth, self.max_depth, self.fx, self.fy, self.anchor)
             if self.ram is not None or self.room_classifier is not None:   # `:751`
                 tag_scene(frame.rgb, om._floor_num_steps, self.object_map,
-                          self.ram, self.room_classifier, stats=self.stats)
+                          self.ram, self.room_classifier, stats=self.stats,
+                          tags=None if ram_future is None else ram_future.result())
             for det in dets:                                # ALL of them, A4 (`:754-768`)
                 self.object_map.update_map(
                     self.target, depth_map, det.mask.astype(np.uint8), tf,
@@ -436,13 +521,15 @@ class AscentNavAgent:
                         self._double_check_goal = True
                         self.stats["gate_latched"] = self.stats.get("gate_latched", 0) + 1
             # the detector half of the stair fusion (`:782-789`)
-            stair_det_mask = self._stair_det_mask(raw, frame.rgb)
+            stair_det_mask = self._stair_det_mask(
+                raw, frame.rgb, future=stair_future,
+                skip=self._lazy_stair_det and seg is None)
             self.object_map.update_explored(tf, self.max_depth, 2 * np.arctan(frame.depth.shape[1] / (2 * self.fx)))
         else:
             self._last_dets = []
+            self._weak = []
 
-        # --- RedNet (`:420-431`) and the obstacle map (`map_controller.py:477-539`)
-        seg = self._stair_seg(frame)
+        # --- RedNet (`:420-431`, run above) and the obstacle map (`map_controller.py:477-539`)
         self._last_seg, self._last_stair_mask = seg, stair_det_mask
         self.stairs.pre_update(self, om, robot_xy, robot_px)
         om.update_map(
@@ -469,13 +556,16 @@ class AscentNavAgent:
         om.project_frontiers_to_rgb_hush(frame.rgb)         # `:538`
 
         # --- value map (`map_controller.py:540-562`) -----------------------
-        self._update_value_map(frame, tf, depth_map, robot_xy, heading)
+        self._update_value_map(frame, tf, depth_map, robot_xy, heading,
+                               None if value_future is None else value_future.result())
         # --- `_update_distance_on_object_map` (`:845-866`) ------------------
         self.cur_dis_to_goal = self._cur_dist_to_goal(robot_xy)
         goal = self._get_target_object_location(robot_xy)    # `:380-384, :441`
 
         self._stair_diag(seg, stair_det_mask)
         self._trace(frame, robot_xy, heading, seg, stair_det_mask, robot_px)
+        if self._search_trace:
+            self.behaviour.annotate(**trace_fields(self, goal, self._weak))
 
         # --- dispatch (`ascent_policy.py:447-581`) --------------------------
         st = self.stairs
@@ -507,23 +597,35 @@ class AscentNavAgent:
         target = self.target.lower().replace("_", " ").strip()
         return [d for d in dets if d.label.lower().replace("_", " ").strip() == target]
 
-    def _stair_det_mask(self, raw: List[Detection], rgb) -> Optional[np.ndarray]:
+    def _stair_det_mask(self, raw: List[Detection], rgb, future=None,
+                        skip: bool = False) -> Optional[np.ndarray]:
         """The detector half of ASCENT's stair fusion (`map_controller.py:782-789`).
 
         `ascent`: GroundingDINO `stair` >= 0.60 with MobileSAM masks, ANDed
         with RedNet by the map. `rednet`: the port's union (RedNet alone
         decides), kept as an A/B -- it is what climbed 11 same-floor episodes.
+
+        `future` is the stair detector's reply already requested on a worker
+        thread; `skip` says this frame's RedNet mask has too few stair pixels
+        for the map to read a detector mask at all. See `agent.speed.*`.
         """
         m = None
         if self.stair_detector is not None:
-            m = self.stair_detector.mask(rgb)
+            if future is not None:
+                m = future.result()
+            elif skip:
+                # The map reads this mask only beside > MIN_STAIR_PIXELS RedNet
+                # stair pixels (`obstacle_map.py:527`); this frame has none.
+                self.stats["stair_det_skipped"] = self.stats.get("stair_det_skipped", 0) + 1
+            else:
+                m = self.stair_detector.mask(rgb)
         else:
             # Only without ASCENT's own stair detector. D-FINE has no "stairs"
             # class, so under it this loop never fired; an open-vocabulary
             # target detector swapped in (`mfv2_ascent_yoloe`) does name stairs,
             # and must not change the stair fusion it was not swapped in for.
             for d in raw:
-                if d.label.lower().strip() in ("stairs", "stair", "staircase", "steps"):
+                if d.label.lower().strip() in STAIR_LABELS:
                     m = d.mask.astype(bool) if m is None else (m | d.mask.astype(bool))
         if self.stair_up_mode != "ascent" and self._last_seg is not None:
             rednet = self._last_seg == STAIR_CLASS_ID
@@ -538,14 +640,20 @@ class AscentNavAgent:
             return None
         return np.where(m, STAIR_CLASS_ID, 0).astype(np.uint8)
 
-    def _update_value_map(self, frame, tf, depth_map, robot_xy, heading) -> None:
+    def _value_score(self, rgb) -> float:
+        text = self.value_prompt.replace("{target}", self.target_coco)
+        return float(np.asarray(self.image_text.score(rgb, [text])).reshape(-1)[0])
+
+    def _update_value_map(self, frame, tf, depth_map, robot_xy, heading,
+                          value: Optional[float] = None) -> None:
         """`map_controller.py:540-562`: one BLIP-2 call, painted into the value
-        map and kept as `_blip_cosine` for the gate."""
+        map and kept as `_blip_cosine` for the gate. `value`: that call's
+        reply, when it was already requested (`agent.speed.parallel_servers`)."""
         if self.image_text is None:
             value = 0.0
         else:
-            text = self.value_prompt.replace("{target}", self.target_coco)
-            value = float(np.asarray(self.image_text.score(frame.rgb, [text])).reshape(-1)[0])
+            if value is None:
+                value = self._value_score(frame.rgb)
             self.stats["value_calls"] = self.stats.get("value_calls", 0) + 1
         self.value_map.update_map(np.array([value]), depth_map, tf, self.min_depth, self.max_depth, self.hfov)
         self.value_map.update_agent_traj(robot_xy, heading)
@@ -608,16 +716,35 @@ class AscentNavAgent:
             om._this_floor_explored = True
             self.stats["no_frontier_steps"] = self.stats.get("no_frontier_steps", 0) + 1
             action = None
-            if not om._explored_up_stair:
-                action = self._navigate_stair_if_unexplored_floor(robot_xy, heading, "up")
-            if action is None and not om._explored_down_stair:
-                action = self._navigate_stair_if_unexplored_floor(robot_xy, heading, "down")
+            # `agent.search.climb_relay`: a landing the relay stopped on can be
+            # a dead end whose only way off is the flight it came up, which
+            # the reference marks explored -- leave by it rather than STOP.
+            relay = self.stairs.relay
+            if not om._explored_up_stair or relay:
+                action = self._navigate_stair_if_unexplored_floor(robot_xy, heading, "up", last_resort=True)
+            if action is None and (not om._explored_down_stair or relay):
+                action = self._navigate_stair_if_unexplored_floor(robot_xy, heading, "down", last_resort=True)
+            if action is not None and relay:
+                self.stats["climb_relay_dead_end"] = self.stats.get("climb_relay_dead_end", 0) + 1
             if action is not None:
                 return action
             self._state = "done"                              # `:725-726`
             self.approach_stop_reason = "explored_out"
             self.stats["explored_out"] = self.stats.get("explored_out", 0) + 1
             return STOP
+
+        relay = self.stairs.intent(self)                      # M2c, beyond the reference
+        if relay:
+            action = self._navigate_stair_if_unexplored_floor(
+                robot_xy, heading, "up" if relay == 1 else "down")
+            if action is not None:
+                self.stats["climb_relay_continues"] = self.stats.get("climb_relay_continues", 0) + 1
+                return action
+
+        if self._storey_belief is not None:                   # M1, beyond the reference
+            action = self._storey_request(robot_xy, heading)
+            if action is not None:
+                return action
 
         best, value = self.planner.get_best_frontier(          # `:735-742`
             robot_xy, om, self.value_map, self.object_map,
@@ -681,10 +808,45 @@ class AscentNavAgent:
         self.stats["stairwell_reinit"] = self.stats.get("stairwell_reinit", 0) + 1
         return self._initialize()
 
-    def _navigate_stair_if_unexplored_floor(self, robot_xy, heading, direction: str) -> Optional[str]:
-        """`ascent_policy.py:813-849`."""
+    def _storey_request(self, robot_xy, heading) -> Optional[str]:
+        """M1 (`search/storey.py`): leave for the storey the belief prefers.
+
+        Asked where the LLM's GO_UP / GO_DOWN is, and answered through the same
+        call, so a request is only ever a climb ASCENT could have started
+        itself: a staircase that way on the map, a storey beyond it not marked
+        explored. None keeps exploring this storey.
+        """
+        om, st = self.obstacle_map, self.stairs
+        storeys = storeys_of(self)
+        enough = self.max_steps - self.step_count >= self._storey_min_left
+        can = {d: (enough and bool(getattr(om, f"_has_{d}_stair"))
+                   and unexplored_beyond(storeys, self._floor_idx, d)
+                   and not st.banned(self, 1 if d == "up" else 2))
+               for d in ("up", "down")}
+        request = self._storey_belief.decide(
+            self.step_count, self._floor_idx, storeys,
+            floor_table(self.planner.floor_prior, self.target, len(storeys)),
+            can_up=can["up"], can_down=can["down"],
+            here_id=self._floors[self._floor_idx]["uid"])
+        if request is None:
+            return None
+        if self._search_trace:
+            self.behaviour.annotate(sb=request)
+        action = self._navigate_stair_if_unexplored_floor(robot_xy, heading, request)
+        if action is not None:
+            self.stats["storey_belief_climbs"] = self.stats.get("storey_belief_climbs", 0) + 1
+            self.stats.setdefault("storey_belief_first_step", self.step_count)
+        return action
+
+    def _navigate_stair_if_unexplored_floor(self, robot_xy, heading, direction: str,
+                                            last_resort: bool = False) -> Optional[str]:
+        """`ascent_policy.py:813-849`. `last_resort` is the caller with no
+        frontier left, which a climb ban (`agent.search.climb_fail_cap`) does
+        not bind -- there is nothing else for it to do."""
         om = self.obstacle_map
         if not getattr(om, f"_has_{direction}_stair"):
+            return None
+        if not last_resort and self.stairs.banned(self, 1 if direction == "up" else 2):
             return None
         if direction == "up":
             floor_range = range(self._floor_idx + 1, len(self._floors))
@@ -698,6 +860,20 @@ class AscentNavAgent:
             return None
         self._state = "climb"
         action = self._pointnav(robot_xy, heading, sf[0], stop_radius=0.0)   # F8
+        key = (self._floors[self._floor_idx]["uid"], direction)
+        if action is None and self._stair_stop_guard and key not in self._stair_guarded:
+            # Once per storey and direction: a staircase the point-goal policy
+            # keeps calling reached is one it cannot walk onto, and guarding
+            # it every time loops -- q3zU7Yy5E5s ep4 (outputs/s85_storey_100)
+            # spent 290 steps on 145 guarded STOPs, the 2-step cycle walk ->
+            # STOP -> FORWARD -> `_get_close_to_stair` gives up -> no
+            # frontier, so the last resort walks there again. The second
+            # STOP goes through, as in the reference.
+            self._stair_guarded.add(key)
+            # `agent.search.stair_stop_guard`: what `_climb_stair`'s first
+            # phase does with the same answer, rather than ending the episode.
+            self.stats["stair_stop_guarded"] = self.stats.get("stair_stop_guarded", 0) + 1
+            return FORWARD
         return STOP if action is None else action            # raw, `:847`
 
     def _look_for_downstair(self, robot_xy, heading) -> str:
@@ -876,6 +1052,18 @@ class AscentNavAgent:
                 return self._look(LOOK_DOWN)
             if om._climb_stair_paused_step < 30:
                 return self._climb_stair(depth_n, robot_xy, heading, robot_px)
+            if st.stalled_on_a_landing(self):
+                # `agent.search.climb_relay`: stalled, but not where it began.
+                # That is a landing reached, and the storey to draw is the
+                # one under the agent, not the one it left (F5 below).
+                st.stall_arrival(self, om, robot_px)
+                if self._pitch_angle > 0:
+                    return self._look(LOOK_DOWN)
+                if self._pitch_angle < 0:
+                    return self._look(LOOK_UP)
+                self._state = "explore"
+                self.obstacle_map._done_initializing = True
+                return self._initialize()                      # the arrival's opening scan
             # `:459-514` (F5): copy the flight to the neighbour floor's map,
             # level the camera, re-run `_initialize` on THIS floor.
             if st.climb_stair_flag == 1:
@@ -905,6 +1093,7 @@ class AscentNavAgent:
                 self._done_initializing = False        # the flag `act` dispatches on
                 self._initialize_step = 0
                 action = self._initialize()
+            st.attempt_over(self, st.climb_stair_flag)
             st.update_stair_state(om)
             return action
         # not yet on the stairs (`:516-556`; the `:517-530` block is dead, F4)
@@ -991,6 +1180,17 @@ class AscentNavAgent:
             return self._look(LOOK_UP)
         # phase 3: the carrot (`:1128-1189`) on the RAW depth
         fresh = carrot_waypoint(depth_n, robot_xy, heading, self.hfov, 0.8)
+        if self._climb_carrot_free and self._frame is not None:
+            # `agent.search.climb_carrot_free`: the farthest direction whose
+            # first 0.8 m is clear; the reference's carrot when none is.
+            from .search.climb import free_carrot_offset
+            off = free_carrot_offset(np.asarray(self._frame.depth, dtype=np.float32),
+                                     np.asarray(self._frame.T_wc, dtype=float),
+                                     self.fx, self.fy, self._base_y, self.hfov)
+            if off is not None:
+                ang = heading - off
+                fresh = np.asarray(robot_xy, dtype=float) + 0.8 * np.array([np.cos(ang), np.sin(ang)])
+                self.stats["climb_carrot_free"] = self.stats.get("climb_carrot_free", 0) + 1
         if fresh is None:
             return FORWARD
         end_px = om._up_stair_end if st.climb_stair_flag == 1 else om._down_stair_end
@@ -1000,6 +1200,15 @@ class AscentNavAgent:
         st.carrot_goal_xy = st.last_carrot_xy = carrot
         st.last_carrot_px = om._xy_to_px(np.atleast_2d(carrot))
         om._carrot_goal_px = st.last_carrot_px
+        if st.heading_memory is not None:
+            # `agent.search.climb_heading_memory`: the flight walked heading
+            # by heading toward the carrot, not by the point-goal policy.
+            self._pn_goal = np.asarray(carrot, dtype=float)
+            d = np.asarray(carrot, dtype=float) - np.asarray(robot_xy, dtype=float)
+            action = st.heading_memory.step(robot_xy, heading, self._base_y,
+                                            st.climb_stair_flag, float(np.arctan2(d[1], d[0])))
+            self.stats["climb_heading_steps"] = self.stats.get("climb_heading_steps", 0) + 1
+            return action
         action = self._pointnav(robot_xy, heading, carrot, stop_radius=0.0)
         if action is None:
             self.stats["climb_forced_forward"] = self.stats.get("climb_forced_forward", 0) + 1
