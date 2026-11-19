@@ -24,7 +24,12 @@ dependencies = [
 dev = ["pytest", "pytest-timeout"]
 # 8.4.202: YOLOE-11L's detect() 44 -> 13 ms on an RTX 4090 at imgsz 1280, same weights
 # (scripts/bench_perception.py, 722 Benchmark v2 frames); recall 68.3 -> 66.6% at the arm's
-# thresholds, so runs before and after the upgrade are not bit-comparable.
+# thresholds, so runs before and after the upgrade are not bit-comparable. Closed loop
+# (campaign u84, outputs/mfv2_u84): the final arm 131/219 on it against 136/219 on 8.3.253,
+# 13 better / 18 worse (sign test p 0.47), 128 of 219 step counts the same -- the paper's
+# runs, all on 8.3.253, do not reproduce step for step on 8.4. The version is the whole of
+# it: the 31 discordant episodes re-run on u84's code (outputs/mfv2_u84_rerun) reproduce the
+# 8.3 outcome on 8.3.253 and the 8.4 outcome on 8.4.202 in all 31, step for step in 27.
 models = ["ultralytics==8.4.202"]
 # The region proposer of `osg_unified_pipeline` (on by default there, and the
 # arm every cross-anchor run since v2 was measured with: ~14k proposals and 15

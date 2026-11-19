@@ -18,6 +18,13 @@
 # at +32 ms a keyframe for the extra crops (49 -> 81 ms, RTX 4090). The ranking, the
 # threshold and the commit gates for proposal-only tracks are unchanged.
 #
+# Closed loop it changes nothing (campaign u84, outputs/mfv2_u84, both arms on ultralytics
+# 8.4.202, 3 seeds): 131/219 against the final arm's 131, 1 episode better and 1 worse, 208 of
+# 219 step counts identical. The stage scored 17% more regions (4.93M vs 4.20M) and admitted
+# no more of them (8,282 vs 8,332): on 93% of the keyframes it runs on, no region clears tau
+# in either band, so the larger regions it now sees are not the ones it admits. 89 vs 63 ms a
+# call. Not adopted.
+#
 #   bash scripts/run_mfv2.sh osg_vet_live_band10 <seed>
 defaults:
   - mfv2_osg_landing_vet_live
