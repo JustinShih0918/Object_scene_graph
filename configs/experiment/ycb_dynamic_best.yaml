@@ -51,8 +51,10 @@ exploration:
   search_glance_floor: 0.2
 
 verification:
-  absence_only: true   # the VLM as an absence sensor, not a candidate gate
-  vlm_model: meta/llama-3.2-11b-vision-instruct
+  # No VLM verifier. It was here only as the absence sensor (the candidate gate
+  # stayed off), and that sensor was removed in 2026-11: no outcome changed
+  # without it on either benchmark (osg/verification/absence.py).
+  enabled: false
   min_obs: 1
   min_evidence: 0.2
   min_bbox_px: 800

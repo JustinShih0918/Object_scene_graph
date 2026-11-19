@@ -42,10 +42,9 @@ def test_the_context_is_consumed_by_one_call():
 
 def test_a_failed_call_is_logged_without_a_verdict():
     v = VLMVerifier(_Client(fail=True))
-    note_vlm(v, "absence_path_consumed", 9, _track())
-    assert v.verify_still_there(np.zeros((32, 32, 3), np.uint8), np.array([4, 4, 20, 20]),
-                                "bowl") is None
-    assert v.call_log[0]["kind"] == "still_there" and v.call_log[0]["verdict"] is None
+    note_vlm(v, "candidate", 9, _track())
+    v.verify_bbox(np.zeros((32, 32, 3), np.uint8), np.array([4, 4, 20, 20]), "bowl")
+    assert v.call_log[0]["kind"] == "identity" and v.call_log[0]["verdict"] is None
 
 
 def test_note_on_a_stub_verifier_is_a_no_op():

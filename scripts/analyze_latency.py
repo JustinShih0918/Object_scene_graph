@@ -33,7 +33,8 @@ STAGES = [
                   "close_look", "search"]),
     ("mover", ["mover"]),
 ]
-SYNC_MODEL_CALLS = ["absence_vlm", "stop_gate", "verify", "terminal_verify"]
+# `absence_vlm` is in runs from before 2026-11, when that sensor was removed.
+SYNC_MODEL_CALLS = ["absence_vlm", "floor_llm", "stop_gate", "verify", "terminal_verify"]
 LOOP = "control_loop"
 
 

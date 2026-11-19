@@ -16,8 +16,9 @@ COMMON=(
   scene_graph.presence.enabled=true
   scene_graph.presence.recall_model_path=outputs/recall/recall_model.json
   eval.attempts=3
-  verification=nim llm=nim verification.absence_only=true
-  verification.vlm_model=meta/llama-3.2-11b-vision-instruct
+  # `verification.absence_only=true` here ran the VLM as the absence sensor;
+  # that sensor is gone (2026-11), so the closest config builds no verifier.
+  verification=nim llm=nim verification.enabled=false
   verification.min_obs=1 verification.min_evidence=0.2
   exploration.search_posterior=true exploration.affinity_llm=true
   llm.text_model=nvidia/nemotron-3.5-lightning-30b-a3b

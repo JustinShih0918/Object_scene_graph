@@ -264,9 +264,9 @@ class NavAgent:
             list(cfg.verification.ring_radii_m),
             min_clearance_m=float(getattr(cfg.verification, "viewpoint_min_clearance_m", 0.0) or 0.0),
         )
-        # "I walked there and it was not there" as evidence, from two sensors
-        # with different error rates. See verification/absence.py.
-        self.absence = AbsenceSensor(cfg, verifier, self.profiler, self.stats)
+        # "I walked there and it was not there" as evidence, read off the
+        # detector's silence. See verification/absence.py.
+        self.absence = AbsenceSensor(cfg, self.profiler, self.stats)
         # The two state handlers. Each owns what only it uses; NavAgent stays
         # the single owner of FSM state.
         self.approach = ApproachPolicy(self)
@@ -1245,7 +1245,7 @@ class NavAgent:
                 return
             track = candidates[0]
             self._candidate_id = track.id
-            if self.verifier is not None and not self.cfg.verification.absence_only:
+            if self.verifier is not None:
                 note_vlm(self.verifier, "candidate", self.step_count, track)
                 with self.profiler.timeit("verification"):
                     accepted = self.verifier.verify(track, self.target)
@@ -1615,7 +1615,6 @@ class NavAgent:
                     return TURN_ACTION
             self._stale_stop_pending = bool(from_look)
             return None
-        self.absence.step = int(self.step_count)
         verdict = self.absence.observe(
             track, self.target, frame, self.object_layer.presence_filter,
             self.approach.scan_expected, reason,

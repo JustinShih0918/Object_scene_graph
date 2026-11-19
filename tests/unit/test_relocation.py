@@ -447,8 +447,7 @@ def test_an_arrival_that_finds_nothing_is_recorded_on_the_track():
 
     cfg = OSGConfig()
     cfg.verification.absence_requires_expectation = False
-    cfg.verification.absence_use_vlm = False
-    sensor = AbsenceSensor(cfg, verifier=None,
+    sensor = AbsenceSensor(cfg,
                            profiler=types.SimpleNamespace(timeit=lambda n: _null()),
                            stats={})
     track = ObjectTrack(id=1, label="bowl",
@@ -470,13 +469,13 @@ class _null:
 # In navmesh mode the follower returns None for arrived-or-unreachable alike, so
 # an unreachable goal ends the approach exactly as an arrival does. Measured on
 # 00848: the agent commits at step 1 to a track 0.38 m from the true object, is
-# told the goal is unreachable while still 6.4 m away, asks the VLM about a
-# handful of pixels at that range, gets "bare", and applies it at full strength.
-# The correct track collapses 0.82 -> 0.36 and the agent never approaches the
-# object again. All six pitcher episodes on that scene are byte-identical.
+# told the goal is unreachable while still 6.4 m away, takes the reading there
+# at full strength, and the correct track collapses 0.82 -> 0.36; the agent
+# never approaches the object again. All six pitcher episodes on that scene are
+# byte-identical.
 
 
-def _sensor(max_range, verifier=None):
+def _sensor(max_range):
     import types
 
     from osg.core.config import OSGConfig
@@ -485,8 +484,7 @@ def _sensor(max_range, verifier=None):
     cfg = OSGConfig()
     cfg.verification.absence_max_range_m = max_range
     cfg.verification.absence_requires_expectation = False
-    cfg.verification.absence_use_vlm = verifier is not None
-    return AbsenceSensor(cfg, verifier=verifier,
+    return AbsenceSensor(cfg,
                          profiler=types.SimpleNamespace(timeit=lambda n: _null()),
                          stats={})
 
@@ -537,21 +535,3 @@ def test_the_range_gate_is_off_by_default():
     track = _track_at(6.4)
     assert sensor.observe(track, "blue plastic pitcher", _frame_with_depth(6.4),
                           PresenceFilter(), scan_expected=1, reason="path_consumed") is not None
-
-
-def test_the_gate_is_checked_before_the_vlm_is_asked():
-    """A call about a handful of pixels is not worth making, and its answer is
-    not worth having."""
-    from osg.objects.presence import PresenceFilter
-
-    class _CountingVerifier:
-        def __init__(self): self.calls = 0
-        def verify_still_there(self, *a, **k):
-            self.calls += 1
-            return False
-
-    v = _CountingVerifier()
-    sensor = _sensor(3.0, verifier=v)
-    sensor.observe(_track_at(6.4), "blue plastic pitcher", _frame_with_depth(6.4),
-                   PresenceFilter(), scan_expected=1, reason="path_consumed")
-    assert v.calls == 0

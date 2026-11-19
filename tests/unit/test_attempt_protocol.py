@@ -24,7 +24,7 @@ MIN_PRESENCE = 0.45
 def _cfg(min_presence=MIN_PRESENCE):
     return SimpleNamespace(
         agent=SimpleNamespace(max_steps=500),
-        verification=SimpleNamespace(vlm_recall=0.9, vlm_q=0.2),
+        verification=SimpleNamespace(failed_attempt_recall=0.9, failed_attempt_q=0.2),
         scene_graph=SimpleNamespace(presence=SimpleNamespace(min_presence=min_presence)),
     )
 

@@ -204,7 +204,8 @@ def test_the_best_known_configuration_still_composes():
     assert cfg.eval.rgb_width == 1280
     assert cfg.scene_graph.presence.enabled is True
     assert cfg.exploration.search_posterior is True
-    assert cfg.verification.absence_only is True
+    # no VLM verifier: it was only ever the absence sensor here, now removed
+    assert cfg.verification.enabled is False
     assert cfg.scene_graph.min_det_bbox_px == 1200
     assert cfg.verification.min_bbox_px == 800
 

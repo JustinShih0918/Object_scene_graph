@@ -82,7 +82,9 @@ def rearm_after_failed_attempt(agent, cfg) -> None:
     0.67-0.95 m from the goal with 429 steps unspent, and a soup can episode
     ended 10.95 m away with 475 unspent.
 
-    One VLM-strength negative reading takes a belief reloaded at 0.82 to 0.36,
+    One negative reading at `failed_attempt_recall` / `failed_attempt_q` (the
+    rates measured for the absence VLM, before it was removed) takes a belief
+    reloaded at 0.82 to 0.36,
     under the 0.45 bar. A track first detected in THIS episode sits at the +3.0
     positive clamp, where the same reading lands at 0.75 and the next attempt
     would simply repeat it, so the belief is additionally held just under the
@@ -104,8 +106,8 @@ def rearm_after_failed_attempt(agent, cfg) -> None:
         vc = cfg.verification
         presence.apply_reading(
             track, False,
-            float(vc.vlm_recall),
-            float(vc.vlm_q),
+            float(vc.failed_attempt_recall),
+            float(vc.failed_attempt_q),
         )
         bar = float(cfg.scene_graph.presence.min_presence)
         bar = min(max(bar, 1e-3), 1.0 - 1e-3)

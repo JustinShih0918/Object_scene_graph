@@ -31,15 +31,16 @@
 #   osg_landing_vet_live_sticky  osg_landing_vet_live, and a live "no" held until a better view is judged "yes"
 #   osg_landing_vet_live_yesfinal  osg_landing_vet_live_sticky, and a revet only for a "no": a "yes" stands
 #   osg_vet_live_<x>  the FINAL arm (osg_landing_vet_live) with ONE change, as osg_mouth_walk_<x>:
-#            no_presence / no_search / no_vlm / no_belief / no_gate / no_route / no_arrival /
-#            affinity_llm / affinity_flat; oracle (privileged, a ceiling)
-#   osg_mouth_walk_<x>  the final arm with ONE change: no_presence / no_search / no_vlm /
+#            no_presence / no_search / no_belief / no_gate / no_route / no_arrival /
+#            affinity_llm / affinity_flat; oracle (privileged, a ceiling). The no_vlm
+#            ablations were deleted with the absence VLM (2026-11); their runs stay.
+#   osg_mouth_walk_<x>  the final arm with ONE change: no_presence / no_search /
 #            no_belief / no_gate / no_route / no_arrival / affinity_llm / affinity_flat
 #            remove or swap a component; vet and oracle (privileged, a ceiling) add one
 #   osg_climb_oracle  ablation: the staircase walked by the navmesh follower
 #   osg_affinity_llm  the affinity prior from the LLM for every class, grounded
 #   osg_affinity_flat ablation: no affinity prior
-#   osg_no_presence / osg_no_search / osg_no_vlm   Table III's three ablations
+#   osg_no_presence / osg_no_search   Table III's ablations (osg_no_vlm: see above)
 #   ascent   `mfv2_ascent`, no prior map; needs scripts/serve_perception.sh
 #   ascent_yoloe  `mfv2_ascent_yoloe`: the same policy on the OSG arm's detector
 #

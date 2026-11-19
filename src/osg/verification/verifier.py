@@ -25,10 +25,6 @@ import numpy as np
 from ..core.labels import normalize_label
 from ..llm.client import ChatClient
 from ..llm.prompts import (
-    ABSENCE_CHOICE_SYSTEM,
-    ABSENCE_CHOICE_USER,
-    ABSENCE_SYSTEM,
-    ABSENCE_USER,
     OBJECTNAV_CATEGORIES,
     VERIFY_CHOICE_SYSTEM,
     VERIFY_CHOICE_USER,
@@ -175,126 +171,6 @@ class VLMVerifier:
         if rgb is None or bbox_xyxy is None:
             return True
         return self._ask(self._draw_bbox(rgb, bbox_xyxy), target)
-
-    def verify_absence(
-        self,
-        rgb: Optional[np.ndarray],
-        region_bbox_xyxy: Optional[np.ndarray],
-        categories: List[str],
-        max_categories: int = 5,
-    ) -> Optional[dict]:
-        """Which of `categories` are inside the marked region?
-
-        The verifier's mirror image. Confirming what IS there is worth one call;
-        asking what is NOT there is what lets a map correct itself -- a single
-        trusted "no" collapses a belief that would otherwise need several
-        detector misses to shift.
-
-        Returns {category: present} for the categories asked, or None if the
-        call failed -- None means "no information", NOT "absent", because
-        treating a network error as evidence of absence would quietly delete
-        objects.
-
-        `categories` is truncated to `max_categories`: enumerating a long list
-        is where vision-language models are least reliable, and an absence you
-        cannot trust is worse than no absence at all.
-        """
-        if rgb is None or region_bbox_xyxy is None or not categories:
-            return None
-        asked = [str(c) for c in categories[:max_categories]]
-        img = self._draw_bbox(rgb, np.asarray(region_bbox_xyxy, dtype=float))
-        self.n_calls += 1
-        try:
-            reply = self.client.chat(
-                ABSENCE_SYSTEM,
-                ABSENCE_USER.format(categories=", ".join(asked)),
-                images=[img],
-                json_response=True,
-            )
-        except Exception as exc:  # network/model failure is not evidence
-            self.n_errors += 1
-            self.last_error = str(exc)
-            self._log("absence", ",".join(asked), None)
-            return None
-        if not isinstance(reply, dict):
-            self.n_errors += 1
-            self.last_error = f"unexpected absence reply: {reply!r}"
-            self._log("absence", ",".join(asked), None)
-            return None
-        present = reply.get("present") or []
-        if isinstance(present, str):
-            present = [present]
-        seen = {normalize_label(str(c)) for c in present}
-        result = {c: normalize_label(c) in seen for c in asked}
-        self._save_debug(img, ",".join(asked), ABSENCE_USER, reply,
-                         accepted=any(result.values()))
-        self._log("absence", ",".join(asked), [c for c, v in result.items() if v])
-        return result
-
-    @staticmethod
-    def _zoom(rgb: np.ndarray, bbox: np.ndarray, pad: float = 1.6, out_px: int = 320):
-        """Crop around the region and upscale it.
-
-        A 100 px object in a 640x480 frame is most of the reason a VLM answers
-        about the scene instead of the region: measured, the same question on a
-        zoomed crop went from 12/20 to 17/20.
-        """
-        import cv2
-
-        h, w = rgb.shape[:2]
-        cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
-        half = max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * pad / 2.0
-        x1, y1 = int(max(0, cx - half)), int(max(0, cy - half))
-        x2, y2 = int(min(w, cx + half)), int(min(h, cy + half))
-        sub = rgb[y1:y2, x1:x2]
-        if sub.size == 0:
-            return rgb, np.asarray(bbox, dtype=float)
-        scale = max(1.0, float(out_px) / max(sub.shape[:2]))
-        sub = cv2.resize(sub, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        moved = np.array([(bbox[0] - x1) * scale, (bbox[1] - y1) * scale,
-                          (bbox[2] - x1) * scale, (bbox[3] - y1) * scale], dtype=float)
-        return sub, moved
-
-    def verify_still_there(
-        self, rgb: Optional[np.ndarray], region_bbox_xyxy: Optional[np.ndarray],
-        target: str, zoom: bool = True,
-    ) -> Optional[bool]:
-        """Is `target` still inside the marked region? None = no information.
-
-        The forced-choice form of `verify_absence`, and the one worth using: a
-        model asked "is a bowl present" answers about plausibility, while a model
-        made to choose between "bowl", "bare" and "blocked" answers about the
-        pixels. `blocked` returns None -- an obstructed view is not evidence of
-        absence, and treating it as such deletes objects behind doors.
-        """
-        if rgb is None or region_bbox_xyxy is None:
-            return None
-        bbox = np.asarray(region_bbox_xyxy, dtype=float)
-        img, bbox = self._zoom(rgb, bbox) if zoom else (rgb, bbox)
-        img = self._draw_bbox(img, bbox)
-        self.n_calls += 1
-        try:
-            out = self.client.chat(
-                ABSENCE_CHOICE_SYSTEM,
-                ABSENCE_CHOICE_USER.format(target=normalize_label(target)),
-                images=[img],
-                json_response=True,
-            )
-        except Exception as exc:
-            self.n_errors += 1
-            self.last_error = repr(exc)[:200]
-            self._log("still_there", target, None)
-            return None
-        choice = normalize_label(str(out.get("choice", "")))
-        self._save_debug(img, target, "still_there", out, accepted=choice == normalize_label(target))
-        if normalize_label(target) in choice:
-            self._log("still_there", target, True)
-            return True
-        if "bare" in choice:
-            self._log("still_there", target, False)
-            return False
-        self._log("still_there", target, None)
-        return None  # blocked, or an answer we cannot read
 
     def verify_crop(self, img: Optional[np.ndarray], target: str) -> bool:
         """Verify a pre-cropped image (fallback when no full frame + bbox)."""

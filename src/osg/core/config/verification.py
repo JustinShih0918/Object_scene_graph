@@ -2,8 +2,8 @@
 
 Two distinct mechanisms share this group. The candidate gate asks "is this the
 target"; the absence block asks "is it still there", which is the dynamic-scene
-question -- the VLM enters as a second sensor with its own measured (r, q)
-rather than as an override. See `osg/verification/absence.py`.
+question, answered by the detector's silence where a detection was expected.
+See `osg/verification/absence.py`.
 """
 from __future__ import annotations
 
@@ -33,15 +33,14 @@ class VerificationConfig:
     # just under that so a failed approach is strong evidence without being
     # decisive on its own.
     detector_absence_recall: float = 0.8
-    # The VLM as a second sensor, with its own error rates. One trusted "no" is
-    # worth about two detector misses: log(0.15/0.98) vs log(0.5/0.95).
-    absence_use_vlm: bool = True
-    # Measured on 20 real present/absent cases at the agent's own bounding box,
-    # forced choice on a zoomed crop: 17/20 overall, saying the object is there
-    # 9 times out of 10 when it is, and "bare" 8 times out of 10 when it is not.
-    # These are those rates, not a guess.
-    vlm_recall: float = 0.9
-    vlm_q: float = 0.2
+    # How strongly a FAILED ATTEMPT reads as "not here" (`eval/attempts.py`):
+    # one reading at this (r, q) takes a belief reloaded at 0.82 to 0.36, under
+    # the commit bar. The rates are the ones measured for the absence VLM this
+    # group used to hold (20 real present/absent cases, forced choice on a
+    # zoomed crop: 9/10 "there" when it was, 8/10 "bare" when it was not), kept
+    # when that sensor was removed so the attempt protocol is unchanged.
+    failed_attempt_recall: float = 0.9
+    failed_attempt_q: float = 0.2
     # Beyond this range, "I did not see it" is not evidence of absence. 0.0
     # disables the check, which is the shipped behaviour.
     #
@@ -59,9 +58,6 @@ class VerificationConfig:
     # the agent stops on top out at 2.0 m, so a genuine arrival is always inside
     # it.
     absence_max_range_m: float = 0.0
-    # Build the verifier for the ABSENCE check only, leaving the pre-approach
-    # candidate gate off, so a run isolates one variable.
-    absence_only: bool = False
     # Below this belief the agent abandons the candidate instead of stopping on
     # it. 1.0 = always abandon, which is the right default once you notice what
     # the alternative actually is: NOT "keep believing and look again later" but

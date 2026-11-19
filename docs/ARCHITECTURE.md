@@ -48,11 +48,12 @@ Each line is one module. `nav_agent.py` owns the FSM state and nothing else.
 | `exploration/search_belief.py` | `b(x)`, `d(x)`, and the inspection log that retires a searched surface |
 | `exploration/selector.py` | the frontier half of that index |
 | `exploration/storey_belief.py` | which storey the object is on — track evidence against coverage (`exploration.storey_belief`) |
+| `exploration/storey_evidence.py` | the storey LLM's dossier: what the map says about the goal per storey and how it has held up (`exploration.floor_llm_prompt: evidence`) |
 | `objects/presence.py` | is the object still at its mapped pose |
 | `objects/object_layer.py` | tracks, association, and the candidate gates |
 | `perception/region_proposer.py` | region-proposal fusion: finds the target when the detector will not name it |
 | `verification/absence.py` | "I got there and it was not there", as evidence |
-| `verification/verifier.py` | the VLM, in both its roles |
+| `verification/verifier.py` | the VLM candidate gate (off in the Benchmark v2 and DualMap arms) |
 | `graph/priors.py` | affordance and affinity — which surfaces could hold this class |
 | `graph/map_store.py` | the snapshot pass 1 writes and pass 2 loads |
 | `mapping/floors.py`, `floor_stack.py` | which storey the agent stands on; one occupancy grid per storey |
@@ -108,10 +109,9 @@ survives an agent standing in front of its empty shelf.
 
 `min_presence = 0.45` is set by arithmetic, not taste. A belief reloaded from a
 prior map at 0.82 lands at 0.485 after one detector-strength absence reading and
-0.36 after a VLM one. So one detector miss does not retire a track — its silence
-at close range is measurably unreliable — a second one does, and a single VLM
-answer is decisive on its own. That asymmetry is the point of having two sensors
-with different error rates.
+0.36 after a failed attempt (read at r = 0.9, q = 0.2). So one detector miss does
+not retire a track — its silence at close range is measurably unreliable — a
+second one does, and a failed attempt is decisive on its own.
 
 ### 2. Identity — is it *mine*?
 
@@ -203,26 +203,18 @@ nothing, and stopping there is how a stale map converts a success into a
 *confident* failure — and teaches the map nothing, so the next episode makes the
 same trip.
 
-Two sensors, with their own measured error rates, and the filter does not care
-which produced the reading — the payoff of writing presence as a filter rather
-than as detector bookkeeping:
+One sensor: the detector's silence over a whole approach, r = 0.8 (6790 logged
+expectations give 0.812 in the regime the visibility gate admits). A second, a
+VLM asked about a zoomed crop of the footprint (r = 0.9, q = 0.2, 17/20 on real
+cases), was removed in 2026-11: no outcome changed without it on either
+benchmark (136 = 136 on Benchmark v2's three seeds, 52.8% = 52.8% on the
+single-floor set), and its hosted model had been answering HTTP 410 for days
+before anyone noticed. Its measured rates live on as the strength of a failed
+attempt (`verification.failed_attempt_recall` / `_q`).
 
-```
-detector silence over a whole approach   r = 0.8       (6790 logged expectations
-                                                        give 0.812 in the regime
-                                                        the visibility gate admits)
-one VLM answer on a zoomed crop          r = 0.9, q = 0.2   (17/20 on real cases)
-```
-
-so one trusted "no" is worth about two detector misses — `log(0.15/0.98)` against
-`log(0.5/0.95)` — with no fusion code.
-
-Three things it deliberately does **not** do, each a mistake that was made and
+Two things it deliberately does **not** do, each a mistake that was made and
 measured:
 
-- **A failed call is no information, never absence.** Treating a network error,
-  or a "blocked" answer about an obstructed view, as evidence would quietly
-  delete objects behind doors.
 - **The detector's silence only counts where a detection was expected.** An
   unexpected miss says something about the view, not about the world.
 - **Abandoning is not blacklisting.** On a *correct* map the agent once abandoned
@@ -424,7 +416,6 @@ explicit A/B:
 scene_graph.presence.enabled=true          the belief filter
 exploration.search_posterior=true          surfaces compete with frontiers
 exploration.affinity_llm=true              LLM priors for classes the table lacks
-verification.absence_only=true             VLM as absence sensor, not candidate gate
 eval.attempts=3                            DualMap's protocol
 ycb.map_in=<dir>                           start from a stale map
 ```

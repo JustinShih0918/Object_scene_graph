@@ -196,7 +196,7 @@ class CandidatePolicy:
             # VLM verify the candidate before committing (no VERIFYING state in
             # navmesh mode). Reject -> blacklist and keep exploring; this is the
             # only FP gate in the navmesh path.
-            if self.nav.verifier is not None and not self.nav.cfg.verification.absence_only:
+            if self.nav.verifier is not None:
                 note_vlm(self.nav.verifier, "candidate", self.nav.step_count, track)
                 with self.nav.profiler.timeit("verification"):
                     ok = self.nav.verifier.verify(track, self.nav.target)

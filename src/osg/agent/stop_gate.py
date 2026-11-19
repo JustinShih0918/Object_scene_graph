@@ -95,6 +95,9 @@ class StopGate:
         self.rejections_by_track: dict = {}
         self.n_rejected = 0
         self.log: list = []
+        # `vet_prior`'s verdict per prior track id, for the storey LLM's dossier
+        # ("the recogniser doubts the map's picture of it").
+        self.prior_verdicts: dict = {}
         # The pass-1 crops of the target, encoded once per episode on first use.
         self._exemplars: Optional[list] = None
         # What the last clip verdict rested on, for the logs.
@@ -166,6 +169,7 @@ class StopGate:
             out["judged"] += 1
             out["accepted" if verdict else "rejected"] += 1
             out["tracks"].append([int(track.id), bool(verdict)])
+            self.prior_verdicts[int(track.id)] = bool(verdict)
             self._dump("prior", track, crop, verdict)
             if presence is not None:
                 presence.apply_reading(track, bool(verdict), float(vc.stop_gate_recall),
