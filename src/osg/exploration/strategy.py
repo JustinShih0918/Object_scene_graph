@@ -353,14 +353,15 @@ class ExplorationStrategy:
         if self.storey_belief is not None and world.storeys and self.forced_floor is None:
             with self.profiler.timeit("storey_belief"):
                 retirement = self._retirement(world)
+                detail = [] if bool(getattr(self.cfg, "storey_log_tracks", False)) else None
                 self.requested_floor = self.storey_belief.decide(
                     world.step, world.storeys,
                     target_tracks(world.object_layer, world.target,
                                   max_rejections=self._max_identity_rejections,
                                   rejection_discount=float(getattr(
                                       self.cfg, "storey_rejection_discount", 0.3)),
-                                  retirement=retirement),
-                    world.floor_id,
+                                  retirement=retirement, detail=detail),
+                    world.floor_id, detail=detail,
                 )
                 if retirement is not None and retirement.n_twins_dropped:
                     self.stats["storey_belief_twins_dropped"] = (

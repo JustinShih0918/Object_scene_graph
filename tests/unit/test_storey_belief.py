@@ -237,3 +237,32 @@ def test_a_storey_never_stood_on_keeps_the_full_ratio():
             break
     if post["P"][0] < 1.8 * post["P"][1]:
         assert b.decide(50, layers, [], current_key=1) is None
+
+
+def test_the_track_log_describes_what_was_counted_and_changes_no_decision():
+    """`exploration.storey_log_tracks`: each counted track's evidence goes in the log beside the
+    round; the request is the one made without it, and a track's change logs a round."""
+    def t(id_, p, **kw):
+        base = dict(id=id_, label="pitcher", presence=SimpleNamespace(p=p), c=(0.0, 0.9, 0.0),
+                    identity_rejections=0, failed_attempts=0, from_prior=False, seen_live=True,
+                    n_obs=3, n_proposal_obs=0, best_score=0.41, best_bbox_px=900.0, evidence=1.5,
+                    live_vet_last=False, live_vets=1)
+        base.update(kw)
+        return SimpleNamespace(**base)
+    tracks = [t(7, 0.9), t(8, 0.9, failed_attempts=1)]
+    layer = SimpleNamespace(tracks=lambda: tracks, center_of=lambda tr: np.array(tr.c))
+    layers = {0: (3.16, _floor(10.0)), 1: (0.16, _floor(10.0))}
+    plain, logged = _belief(), _belief()
+    detail = []
+    counted = target_tracks(layer, "pitcher", detail=detail)
+    assert counted == target_tracks(layer, "pitcher")
+    assert [d["id"] for d in detail] == [7]          # the failed attempt is not counted
+    assert detail[0]["vet"] is False and detail[0]["n"] == 3 and detail[0]["s"] == 0.41
+    assert (logged.decide(5, layers, counted, 0, detail=detail)
+            == plain.decide(5, layers, counted, 0) == 1)
+    assert logged.log[-1]["tracks"] == detail and "tracks" not in plain.log[-1]
+    # Same belief, one track's identity evidence changed: a new round in the log.
+    detail2 = [dict(detail[0], rej=1)]
+    logged.decide(6, layers, counted, 0, detail=detail2)
+    plain.decide(6, layers, counted, 0)
+    assert len(logged.log) == 2 and len(plain.log) == 1

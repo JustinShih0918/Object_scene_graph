@@ -212,6 +212,14 @@ class ExplorationConfig:
     # gate's strike is undone once the twin is seen live, a belief strike means
     # it is never looked at. Kept for the sweep oracle, which needs it.
     storey_hold_follows_candidacy: bool = False
+    # Log every target track behind each storey-belief round (presence,
+    # rejections, observations, detector score, the live vet's verdict) in
+    # `storey_belief_log`, so a weighting of the anchor by identity evidence
+    # can be replayed offline. Why: final live target tracks are the object
+    # 18% of the time after a vet "no", 34% when seen once, 87% after a "yes"
+    # (osg_landing_vet_live, 3 seeds), yet all weigh their presence (~0.8-0.95).
+    # Logging only; no decision reads it.
+    storey_log_tracks: bool = False
     storey_block_m: float = 0.5
     # Belief carried by the single most plausible mapped surface. The candidate
     # priors are affinity x proximity normalised so the best of them equals this,

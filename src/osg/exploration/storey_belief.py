@@ -168,13 +168,17 @@ class StoreyBelief:
             "current": rep.get(int(current_key), int(current_key)),
         }
 
-    def decide(self, step: int, layers, tracks, current_key: int) -> Optional[int]:
+    def decide(self, step: int, layers, tracks, current_key: int,
+               detail: Optional[list] = None) -> Optional[int]:
         """The LAYER KEY of the storey to ask for, or None to stay here.
 
         Asks once another storey's belief reaches `switch_ratio` times this
         one's, and keeps asking for it until this one overtakes it again, so a
         request does not flicker on the boundary while the agent walks to the
         stairs.
+
+        `detail` (`target_tracks(..., detail=)`) is logged beside the round,
+        and a change in it logs a round too; it is never read.
         """
         post = self.posterior(layers, tracks, current_key)
         P, here = post["P"], post["current"]
@@ -197,6 +201,8 @@ class StoreyBelief:
         if choice is not None:
             self.stats["storey_belief_requests"] = self.stats.get("storey_belief_requests", 0) + 1
         key = (here, choice, tuple(sorted((k, round(v, 2)) for k, v in P.items())))
+        if detail is not None:
+            key += (tuple(sorted((t["id"], t["p"], t["rej"], t["vet"]) for t in detail)),)
         if key != self._last_logged:
             self._last_logged = key
             self.log.append({
@@ -208,6 +214,8 @@ class StoreyBelief:
                 "cover": {str(k): round(float(v), 3) for k, v in post["cover"].items()},
                 "height": {str(k): round(float(v), 2) for k, v in post["storeys"].items()},
             })
+            if detail is not None:
+                self.log[-1]["tracks"] = detail
         return choice
 
     def knows_another_storey(self, layers) -> bool:
@@ -218,7 +226,8 @@ class StoreyBelief:
 
 
 def target_tracks(object_layer, target: str, max_rejections: int = 2,
-                  rejection_discount: float = 0.3, retirement=None):
+                  rejection_discount: float = 0.3, retirement=None,
+                  detail: Optional[list] = None):
     """`(centre_y, weight)` of every live, target-labelled track.
 
     The weight is the chance the track is the target where it is: its
@@ -232,6 +241,11 @@ def target_tracks(object_layer, target: str, max_rejections: int = 2,
     Blacklisted tracks are left out; a track without a presence filter counts
     at 0.5. With a `retirement` (objects/retirement.py), a stale twin the
     candidate gate strikes off is left out too.
+
+    With a `detail` list, each track counted is also described there -- its
+    presence, identity and detection evidence -- for the storey log
+    (`exploration.storey_log_tracks`), so a different weighting can be
+    replayed offline. Nothing reads it back.
     """
     out = []
     for track in object_layer.tracks():
@@ -247,4 +261,21 @@ def target_tracks(object_layer, target: str, max_rejections: int = 2,
         presence = getattr(track, "presence", None)
         p = float(presence.p) if presence is not None else 0.5
         out.append((float(centre[1]), p * float(rejection_discount) ** rejected))
+        if detail is not None:
+            vet = getattr(track, "live_vet_last", None)
+            detail.append({
+                "id": int(track.id),
+                "xyz": [round(float(v), 2) for v in centre],
+                "p": round(p, 3),
+                "rej": rejected,
+                "prior": bool(getattr(track, "from_prior", False)),
+                "live": bool(getattr(track, "seen_live", False)),
+                "n": int(getattr(track, "n_obs", 0)),
+                "prop": int(getattr(track, "n_proposal_obs", 0) or 0),
+                "s": round(float(getattr(track, "best_score", 0.0)), 3),
+                "px": round(float(getattr(track, "best_bbox_px", 0.0)), 1),
+                "ev": round(float(getattr(track, "evidence", 0.0)), 3),
+                "vet": None if vet is None else bool(vet),
+                "vets": int(getattr(track, "live_vets", 0) or 0),
+            })
     return out

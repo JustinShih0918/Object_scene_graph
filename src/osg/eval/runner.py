@@ -282,7 +282,7 @@ def run_eval(cfg) -> dict:
             # "verify_stop_gate_vet_oracle"
             # "storey_belief" "storey_anchor_weight" "storey_detect_prob" "storey_switch_ratio"
             # "storey_cover_radius_m" "storey_block_m" "storey_rejection_discount"
-            # "storey_hold_follows_candidacy"
+            # "storey_hold_follows_candidacy" "storey_log_tracks"
             # "climb_route" "climb_route_start_m" "climb_route_lookahead_m"
             # "climb_route_deadband_deg" "climb_route_replan_steps" "climb_route_stall_steps"
             # "climb_route_min_gain_m" "climb_route_start_gain_m" "climb_route_probe_steps"
