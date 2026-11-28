@@ -451,6 +451,30 @@ def drop_prior_landings(cfg, agent) -> list:
     return dropped
 
 
+def revive_prior_target(cfg, agent, target: str) -> list:
+    """`scene_graph.presence.revive_prior_target`: raise each prior track labelled
+    `target` whose belief is below the floor up to it. Returns the revived track
+    ids (empty when the switch is off)."""
+    pres = cfg.scene_graph.presence
+    if not bool(getattr(pres, "revive_prior_target", False)):
+        return []
+    floor = float(getattr(pres, "revive_prior_target_log_odds", 0.0))
+    layer = getattr(getattr(agent, "world", None) or agent, "object_layer", None)
+    if layer is None:
+        return []
+    key = str(target).lower().replace(" ", "_")
+    revived = []
+    for track in layer.tracks(include_blacklisted=True):
+        if not bool(getattr(track, "from_prior", False)):
+            continue
+        if str(track.label).lower().replace(" ", "_") != key:
+            continue
+        if float(track.presence.log_odds) < floor:
+            track.presence.log_odds = floor
+            revived.append(int(track.id))
+    return revived
+
+
 def tour_target_views(cfg, env, agent, episode) -> int:
     """Pass 1: end the episode with a look at its target. Returns views used.
 

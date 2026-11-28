@@ -97,6 +97,13 @@ class VerificationConfig:
     # are no longer candidates, so the search runs instead of the ghost tour.
     stop_at_stale_anchor_once: bool = False
     retire_stale_twins_after_absence: bool = False
+    # With this many steps or fewer left of agent.max_steps and no candidate
+    # through the normal gate, commit to the nearest same-label track whatever
+    # its belief (proposal-only included), never one already stopped at, and
+    # skip the post-failure explore hold. Attempts left at the deadline are
+    # otherwise wasted. 0 = off. On DualMap's benchmark (with
+    # `eval.last_step_stop_m=1.5`): 204 -> 212 of 372 trials.
+    deadline_sweep_steps: int = 0
     # Where the stale stop stands. Measured on the first run of the policy: the
     # stop was taken on the approach's own ring, 0.65-0.8 m from the track
     # centre, and the object had moved a median 0.7 m the other way -- nine
@@ -169,6 +176,12 @@ class VerificationConfig:
     # target -- best_score is highest where it misleads. Per episode with a real
     # choice, the correct track is chosen 64/93 shipped and 73/93 this way.
     rank_candidates_by_presence: bool = False
+    # Among detector-named candidates, order by the MobileCLIP cosine of each
+    # track's best crop to the query phrase (DualMap's ranking, inside our label
+    # set); the presence order only breaks ties. Alone it is net zero on DualMap's
+    # benchmark (+5/-5 of 372) and on Benchmark v2 (+2/-3 of 219); it pays with
+    # `scene_graph.presence.revive_prior_target`, which needs it (see there).
+    rank_candidates_by_appearance: bool = False
     # Evidence-score gate (P1i follow-up, 2026-07-19): threshold picked from
     # a real 8-episode/1343-track measurement (scripts/orphan_node_check.py)
     # of evidence separated by whether a track ever reached candidate

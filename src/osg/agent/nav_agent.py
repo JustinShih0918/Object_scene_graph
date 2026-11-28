@@ -270,6 +270,10 @@ class NavAgent:
         # The two state handlers. Each owns what only it uses; NavAgent stays
         # the single owner of FSM state.
         self.approach = ApproachPolicy(self)
+        # Object-derived goals on observed floor only (`agent.approach_goal_floor_seen`).
+        # A class attribute so every per-storey costmap made later inherits it;
+        # set here, by every agent, so one process never carries another's value.
+        Costmap2D.goal_needs_floor_seen = bool(getattr(cfg.agent, "approach_goal_floor_seen", False))
         self.candidates = CandidatePolicy(self)
         self.close_look = CloseLookPolicy(self)
         self.stop_gate = StopGate(self)
@@ -931,9 +935,10 @@ class NavAgent:
         if self.state in (State.INIT, State.EXPLORE, State.GOTO_FRONTIER) or (
             self.state is State.CLOSE_LOOK and self.close_look.resume == "explore"
         ):
-            if self.step_count <= self._explore_hold_until:
+            if self.step_count <= self._explore_hold_until and not self.candidates.deadline_sweep():
                 # A failed attempt is holding the commit open so one real
-                # exploration round can happen (`rearm`). A hold, not a ban.
+                # exploration round can happen (`rearm`). A hold, not a ban --
+                # and none inside the deadline sweep, which has no round to spare.
                 self.stats["explore_hold_steps"] = (
                     self.stats.get("explore_hold_steps", 0) + 1)
             elif self._storey_disproved(self.floors.current_id):

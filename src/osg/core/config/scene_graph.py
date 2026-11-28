@@ -40,6 +40,20 @@ class PresenceConfig:
     l_clamp_pos: float = 3.0
     # Ceiling on a belief restored from a snapshot built in an earlier session.
     reload_max_log_odds: float = 1.5
+    # On load, raise every prior track carrying the episode's target label whose
+    # belief sits below `revive_prior_target_log_odds` up to it. When pass 1 maps
+    # a STATIC layout its disbelief is detector misses, not a moved object: the
+    # 00829 cracker box's true track reloads at -4.52 (30 of 41 expected views
+    # missed) while a false one sits at the cap, and the agent visits three wrong
+    # boxes. 0.0 (p 0.5) clears `min_presence`, and one absence reading retires
+    # it again, so a revived track gets one visit. A revived track still ranks
+    # below the capped false one (p 0.82) unless
+    # `verification.rank_candidates_by_appearance` reorders them: on DualMap's
+    # benchmark (seeds 12/13, 372 trials) revive alone +2, both 224 -> 232
+    # (+15/-7); held-out seed 14 110 -> 113 of 186 (+8/-5). Benchmark v2's maps
+    # hold no target track below 1.5, so it never fires there.
+    revive_prior_target: bool = False
+    revive_prior_target_log_odds: float = 0.0
     # Expected-depth band tolerance. Generous, because a mask-moment ellipsoid
     # fitted from a partial view is a coarse estimate of where a surface is.
     depth_tol_m: float = 0.15

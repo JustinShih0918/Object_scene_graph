@@ -339,3 +339,38 @@ def test_the_five_flags_still_default_off():
     assert cfg.scene_graph.target_bypasses_gates is False
     assert cfg.verification.target_bypasses_bbox_gate is False
     assert cfg.verification.rank_candidates_by_presence is False
+
+
+def test_the_revive_preset_is_two_flags_from_the_approach_stop_one():
+    """The two switches only pay together (rank alone +5/-5, revive alone +2/-0,
+    both +15/-7 on DualMap's 372 trials), so the preset that measures them must
+    stay exactly those two flags from the arm they were measured against."""
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+
+    from osg.core.config import register_configs
+
+    register_configs()
+    root = Path(__file__).resolve().parents[2] / "configs"
+    with initialize_config_dir(config_dir=str(root), version_base="1.3"):
+        base = compose(config_name="config", overrides=["+experiment=dualmap_osg_approach_stop"])
+        revive = compose(config_name="config", overrides=["+experiment=dualmap_osg_revive"])
+
+    def flat(cfg, prefix=""):
+        out = {}
+        for k, v in OmegaConf.to_container(cfg, resolve=False).items():
+            key = f"{prefix}{k}"
+            if isinstance(v, dict):
+                out.update(flat(OmegaConf.create(v), key + "."))
+            else:
+                out[key] = v
+        return out
+
+    a, b = flat(base), flat(revive)
+    differ = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+    assert differ == {
+        "scene_graph.presence.revive_prior_target",
+        "verification.rank_candidates_by_appearance",
+    }, f"the presets differ on more than the two switches: {sorted(differ)}"
+    assert revive.scene_graph.presence.revive_prior_target is True
+    assert revive.verification.rank_candidates_by_appearance is True

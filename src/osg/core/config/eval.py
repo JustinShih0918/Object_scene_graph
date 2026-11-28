@@ -22,6 +22,12 @@ class EvalConfig:
     # STRICTER protocol than the system being compared against, so this exists
     # to match theirs rather than to flatter ours. 1 keeps the old behaviour.
     attempts: int = 1
+    # On the last step of the budget, with an attempt left and a committed
+    # target within this many metres (the agent's own estimate), STOP instead of
+    # letting the clock run out. 0 = off. Only meaningful with `attempts` > 1
+    # under a distance rule: on DualMap's benchmark 1.5 took the stop-gate-off
+    # arm from 199 to 204 of 372 trials.
+    last_step_stop_m: float = 0.0
     # `objectnav` loads the standard HM3D episode dataset. `ycb_authored`
     # discovers scene-layout JSON files written by habitat-data-collector and
     # builds equivalent ObjectNav episodes from the placed YCB objects.

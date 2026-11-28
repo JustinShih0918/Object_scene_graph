@@ -134,11 +134,20 @@ class CandidatePolicy:
             candidates = self._height_plausible(candidates)
         if candidates and bool(self.nav.cfg.verification.retire_stale_twins_after_absence):
             candidates = self._without_stale_twins(candidates)
+        if len(candidates) > 1 and bool(getattr(self.nav.cfg.verification, "rank_candidates_by_appearance", False)):
+            candidates = self._by_appearance(candidates)
         gate = getattr(self.nav, "stop_gate", None)
         if candidates and gate is not None:
             # Each live track judged once, on first candidacy
             # (`verification.stop_gate_vet_live`); a no-op otherwise.
             candidates = [t for t in candidates if gate.vet_live(t)]
+        if not candidates and self.deadline_sweep():
+            # The last `verification.deadline_sweep_steps` of the budget: nothing
+            # passes the normal gate, so spend the attempts left on any same-label
+            # track rather than let the clock run out with them unspent.
+            candidates = self._sweep_candidates(agent_xy)
+            if candidates:
+                self.nav.stats["deadline_sweep_commits"] = self.nav.stats.get("deadline_sweep_commits", 0) + 1
         if not candidates:
             picked = self._appearance_pick()
             if picked is None or (gate is not None and not gate.oracle_admits(picked)):
@@ -238,6 +247,69 @@ class CandidatePolicy:
         self.nav.state = State.GOTO_VERIFY_VIEW
         self.nav._current_path = None
         self.nav._goto_deadline = self.nav.step_count + 80
+
+    def _by_appearance(self, candidates: list) -> list:
+        """Detector-named candidates by the cosine of their best crop to the query
+        phrase, best first (`verification.rank_candidates_by_appearance`); the
+        incoming order breaks ties, and proposal-only tracks keep their own order
+        after them. A track without a crop scores -1. A cosine is cached per track
+        until its best crop changes."""
+        rp = getattr(self.nav, "region_proposer", None)
+        if rp is None or getattr(rp, "text", None) is None:
+            return candidates
+        cache = self.__dict__.setdefault("_appearance_cos", {})
+        named = [t for t in candidates if not t.proposal_only]
+        rest = [t for t in candidates if t.proposal_only]
+        if len(named) < 2:
+            return candidates
+        text = np.asarray(rp.text, dtype=np.float32)
+        todo = [t for t in named if getattr(t, "best_crop", None) is not None
+                and getattr(t.best_crop, "size", 0) > 0
+                and cache.get(t.id, (None,))[0] is not t.best_crop]
+        if todo:
+            feats = rp.encoder.encode_images([t.best_crop for t in todo])
+            for t, f in zip(todo, feats):
+                cache[t.id] = (t.best_crop, float(np.dot(f, text)))
+            self.nav.stats["appearance_encoded"] = self.nav.stats.get("appearance_encoded", 0) + len(todo)
+        cos = lambda t: cache[t.id][1] if t.id in cache and cache[t.id][0] is t.best_crop else -1.0
+        ranked = sorted(named, key=lambda t: -cos(t))  # stable
+        if ranked[0] is not named[0]:
+            self.nav.stats["appearance_reordered"] = self.nav.stats.get("appearance_reordered", 0) + 1
+        return ranked + rest
+
+    def deadline_sweep(self) -> bool:
+        """Is the episode inside `verification.deadline_sweep_steps` of its budget?"""
+        n = int(getattr(self.nav.cfg.verification, "deadline_sweep_steps", 0) or 0)
+        return n > 0 and int(self.nav.cfg.agent.max_steps) - int(self.nav.step_count) <= n
+
+    def _sweep_candidates(self, agent_xy=None) -> list:
+        """Every same-label track on this storey not yet stopped at and not retired
+        by identity, whatever its belief (proposal-only included), nearest first --
+        the attempts left at the deadline are worth nothing unspent."""
+        layer = self.nav.object_layer
+        target = self.nav.target.lower().replace(" ", "_")
+        cap = int(self.nav.cfg.scene_graph.presence.max_identity_rejections)
+        floor_key = self.nav.floors.current_id
+        out = []
+        for t in layer.tracks(include_proposals=True):
+            if t.label.lower().replace(" ", "_") != target:
+                continue
+            if floor_key is not None and t.floor_key != floor_key:
+                continue
+            if t.suppressed_until > self.nav.step_count:
+                continue
+            if int(getattr(t, "failed_attempts", 0)) > 0:
+                continue
+            if cap and t.identity_rejections >= cap:
+                continue
+            out.append(t)
+        if out:
+            out = self._height_plausible(out)
+        if out and agent_xy is not None:
+            here = np.asarray(agent_xy, dtype=float)
+            out.sort(key=lambda t: float(np.linalg.norm(
+                np.asarray(layer.center_of(t), dtype=float)[list(PLANE)] - here)))
+        return out
 
     def _proposal_gate(self) -> dict:
         """The bar a proposal-only track must clear to be a candidate."""

@@ -26,6 +26,18 @@ def nearest_clear_xy(costmap: Costmap2D, obj_xy: np.ndarray, min_clearance_m: fl
     Returns None when nothing within `max_radius_m` qualifies -- an honest
     answer, and the caller then simply does not walk.
     """
+    fs = getattr(costmap, "floor_seen", None)
+    if (getattr(costmap, "goal_needs_floor_seen", False) and fs is not None
+            and fs.shape == costmap.grid.shape and not getattr(costmap, "_floor_pass_off", False)):
+        # `agent.approach_goal_floor_seen`: observed floor first; the old
+        # answer when there is none.
+        costmap._floor_pass_off = True
+        try:
+            got = _nearest_clear_floor(costmap, obj_xy, min_clearance_m, max_radius_m, fs)
+        finally:
+            costmap._floor_pass_off = False
+        if got is not None:
+            return got
     clearance = ndimage.distance_transform_edt(costmap.grid != OCCUPIED) * costmap.resolution
     best, best_d = None, float("inf")
     step = max(costmap.resolution, 0.05)
@@ -47,6 +59,33 @@ def nearest_clear_xy(costmap: Costmap2D, obj_xy: np.ndarray, min_clearance_m: fl
                 best, best_d = cand, d
         if best is not None:
             return best  # rings grow outward, so the first hit is the nearest
+        r += step
+    return None
+
+
+def _nearest_clear_floor(costmap, obj_xy, min_clearance_m, max_radius_m, fs):
+    """`nearest_clear_xy` restricted to cells whose floor was observed."""
+    clearance = ndimage.distance_transform_edt(costmap.grid != OCCUPIED) * costmap.resolution
+    step = max(costmap.resolution, 0.05)
+    r = step
+    while r <= max_radius_m + 1e-9:
+        n = max(8, int(round(2.0 * np.pi * r / step)))
+        best, best_d = None, float("inf")
+        for k in range(n):
+            ang = 2.0 * np.pi * k / n
+            cand = obj_xy + r * np.array([np.cos(ang), np.sin(ang)])
+            rc = costmap.world_to_grid(cand)
+            if not costmap.in_bounds(rc):
+                continue
+            if costmap.grid[rc[0], rc[1]] != FREE or not fs[rc[0], rc[1]]:
+                continue
+            if float(clearance[rc[0], rc[1]]) < min_clearance_m:
+                continue
+            d = float(np.linalg.norm(cand - obj_xy))
+            if d < best_d:
+                best, best_d = cand, d
+        if best is not None:
+            return best
         r += step
     return None
 
@@ -110,6 +149,20 @@ class ViewpointPlanner:
         strict one; it is a far better place than the object's own centre, which
         is what the fallback used to be."""
         exclude = exclude or []
+        fs = getattr(costmap, "floor_seen", None)
+        need_floor = (getattr(costmap, "goal_needs_floor_seen", False) and fs is not None
+                      and fs.shape == costmap.grid.shape and not getattr(self, "_floor_pass_off", False))
+        if need_floor:
+            # `agent.approach_goal_floor_seen`: only poses on observed floor;
+            # the old search when there are none.
+            self._floor_pass_off = True
+            try:
+                got = self._floor_viewpoint(obj_xy, costmap, exclude, exclude_radius_m,
+                                            require_line_of_sight, allow_unknown, obj_radius_m, radii, fs)
+            finally:
+                self._floor_pass_off = False
+            if got is not None:
+                return got
         clearance = ndimage.distance_transform_edt(costmap.grid != OCCUPIED) * costmap.resolution
         best, best_score = None, -1.0
         for ring in (self.ring_radii if radii is None else [float(r) for r in radii]):
@@ -136,6 +189,36 @@ class ViewpointPlanner:
                     best, best_score = cand, score
             if best is not None:
                 return best  # nearest ring with a valid view wins
+        return None
+
+    def _floor_viewpoint(self, obj_xy, costmap, exclude, exclude_radius_m, require_line_of_sight,
+                         allow_unknown, obj_radius_m, radii, fs):
+        """`approach_viewpoint` over observed-floor cells only.
+        Observed floor is FREE by construction, so `allow_unknown` adds nothing."""
+        clearance = ndimage.distance_transform_edt(costmap.grid != OCCUPIED) * costmap.resolution
+        best, best_score = None, -1.0
+        for ring in (self.ring_radii if radii is None else [float(r) for r in radii]):
+            radius = float(obj_radius_m) + float(ring)
+            for k in range(self.n_samples):
+                ang = 2.0 * np.pi * k / self.n_samples
+                cand = obj_xy + radius * np.array([np.cos(ang), np.sin(ang)])
+                if any(np.linalg.norm(cand - e) < exclude_radius_m for e in exclude):
+                    continue
+                rc = costmap.world_to_grid(cand)
+                if not costmap.in_bounds(rc):
+                    continue
+                if costmap.grid[rc[0], rc[1]] != FREE or not fs[rc[0], rc[1]]:
+                    continue
+                if (self.min_clearance_m > 0.0
+                        and float(clearance[rc[0], rc[1]]) < self.min_clearance_m):
+                    continue
+                if require_line_of_sight and not self._line_of_sight(costmap, cand, obj_xy):
+                    continue
+                score = float(clearance[rc[0], rc[1]]) - 0.3 * abs(radius - 1.2)
+                if score > best_score:
+                    best, best_score = cand, score
+            if best is not None:
+                return best
         return None
 
     @staticmethod

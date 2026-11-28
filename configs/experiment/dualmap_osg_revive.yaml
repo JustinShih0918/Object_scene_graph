@@ -1,0 +1,29 @@
+# @package _global_
+#
+# `dualmap_osg_approach_stop` plus two switches that only pay together, each one
+# off by default:
+#
+#   scene_graph.presence.revive_prior_target     true  prior target tracks crushed
+#                                                      below log-odds 0 by pass-1
+#                                                      detector misses restart at 0
+#   verification.rank_candidates_by_appearance   true  named candidates ordered by
+#                                                      MobileCLIP crop-vs-query cosine
+#
+# Measured (seeds 12/13, 372 trials, outputs/dmv2): approach_stop 224; rank alone
+# 224 (+5/-5); revive alone 226 (+2/-0); both 232 (62.4%; +15/-7 against 224,
+# sign p = 0.13). Static 97 -> 103 of 158, in-anchor 68 -> 70 of 108, cross-anchor
+# 59 of 106 either way. DualMap's own rerun on the same trials: 198; paired 78 won
+# / 44 lost, sign p = 0.0027. Held-out seed 14 (186 trials, never tuned on):
+# approach_stop 110, this 113 (+8/-5), DualMap 105. The gain is concentrated in
+# 00829 (cracker box, soup can), where the true track reloads crushed; the cost is
+# a revived position that the object has since left (cross-anchor).
+defaults:
+  - dualmap_osg_approach_stop
+  - _self_
+
+verification:
+  rank_candidates_by_appearance: true
+
+scene_graph:
+  presence:
+    revive_prior_target: true

@@ -18,6 +18,14 @@ HEIGHT_AXIS = 1
 
 
 class Costmap2D:
+    # `agent.approach_goal_floor_seen`: goals derived from an OBJECT (approach viewpoints, closing walk, nearest free cell) must sit on
+    # a cell where the FLOOR itself was observed. 2D free-space carving clears
+    # every cell a ray passes over, so a ray to the far side of a bed or a table
+    # marks the furniture top FREE; watched on the debug video, the approach goal
+    # for a bowl on a bed was ON the bed and the agent circled the bed for 200
+    # steps. Set by each NavAgent from its config.
+    goal_needs_floor_seen = False
+
     def __init__(
         self, resolution: float = 0.05, size_m: float = 20.0, track_height: bool = False,
         track_top: bool = False,
@@ -56,6 +64,8 @@ class Costmap2D:
         self.height_top: Optional[np.ndarray] = (
             np.full((n, n), np.nan, dtype=np.float32) if (track_height and track_top) else None
         )
+        # Cells where a floor-band point was observed (see `goal_needs_floor_seen`).
+        self.floor_seen: Optional[np.ndarray] = np.zeros((n, n), dtype=bool)
         self._grow_listeners: List[Callable[[int, int, int, int], None]] = []
 
     def add_grow_listener(self, fn: Callable[[int, int, int, int], None]) -> None:
@@ -106,7 +116,8 @@ class Costmap2D:
     _PARALLEL_LAYERS = (("height", np.nan, np.float32),
                         ("stair_mask", False, bool),
                         ("height_synthetic", False, bool),
-                        ("height_top", np.nan, np.float32))
+                        ("height_top", np.nan, np.float32),
+                        ("floor_seen", False, bool))
 
     def conform_layers(self) -> None:
         """Re-shape every parallel layer to match `grid`, blanking what cannot
@@ -204,6 +215,11 @@ class Costmap2D:
                             cap_y=float(frame.camera_position[HEIGHT_AXIS]))
 
         cam_rc = self.world_to_grid(cam_xy)
+        if self.floor_seen is not None and bool(floor_mask.any()):
+            frc = np.floor((xy[floor_mask] - self.origin) / self.resolution).astype(np.int64)
+            ok = ((frc[:, 0] >= 0) & (frc[:, 0] < self.grid.shape[0])
+                  & (frc[:, 1] >= 0) & (frc[:, 1] < self.grid.shape[1]))
+            self.floor_seen[frc[ok, 0], frc[ok, 1]] = True
         self._raycast_batch(cam_rc, xy[floor_mask], xy[obst_mask])
         # The agent's own cell is free by construction
         if self.in_bounds(cam_rc):
@@ -411,7 +427,13 @@ def nearest_free_xy(costmap: "Costmap2D", xy: np.ndarray) -> np.ndarray:
     rad = int(1.5 / costmap.resolution)
     r0, r1 = max(0, rc[0] - rad), min(h, rc[0] + rad + 1)
     c0, c1 = max(0, rc[1] - rad), min(w, rc[1] + rad + 1)
-    free = np.argwhere(costmap.grid[r0:r1, c0:c1] == FREE)
+    ok = costmap.grid[r0:r1, c0:c1] == FREE
+    fs = getattr(costmap, "floor_seen", None)
+    if getattr(costmap, "goal_needs_floor_seen", False) and fs is not None and fs.shape == costmap.grid.shape:
+        seen = ok & fs[r0:r1, c0:c1]
+        if seen.any():  # observed floor first, the old answer otherwise
+            ok = seen
+    free = np.argwhere(ok)
     if free.shape[0] == 0:
         return xy
     free_world = costmap.grid_to_world(free + np.array([r0, c0]))

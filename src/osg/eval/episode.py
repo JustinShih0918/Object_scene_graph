@@ -20,10 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
+
 from ..mapping.costmap import HEIGHT_AXIS, PLANE
 from .attempts import attempt_succeeded, rearm_after_failed_attempt
 from .instruments import GroundTruthVisibility
-from .prior_map import load_obstacle_map, load_prior_map
+from .prior_map import load_obstacle_map, load_prior_map, revive_prior_target
 from .record import authored_episode_metadata, episode_tag
 
 
@@ -42,6 +44,19 @@ class EpisodeOutcome:
     gt_view: Any = None
 
 
+def last_step_stop(action, steps: int, max_steps: int, attempt_left: bool,
+                   target_xy, agent_xy, limit_m: float) -> bool:
+    """`eval.last_step_stop_m`: on the last step of the budget, with an attempt
+    left and the committed target (the agent's own estimate) within `limit_m`,
+    STOP -- the clock is out and an attempt left unspent is worth nothing."""
+    if limit_m <= 0.0 or action == "stop" or steps < max_steps - 1 or not attempt_left:
+        return False
+    if target_xy is None:
+        return False
+    return float(np.linalg.norm(np.asarray(target_xy, dtype=float)
+                                - np.asarray(agent_xy, dtype=float))) <= limit_m
+
+
 def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -> EpisodeOutcome:
     """Drive one episode to termination and report what happened."""
     outcome = EpisodeOutcome()
@@ -53,6 +68,10 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
         initial_floor_y=float(frame.camera_position[HEIGHT_AXIS])
         - float(cfg.agent.camera_height),
     )
+    if outcome.map_note is not None:
+        revived = revive_prior_target(cfg, agent, target)
+        if revived:
+            outcome.map_note["revived"] = revived
     gate = getattr(agent, "stop_gate", None)
     if gate is not None:
         # Before vet_prior, so the pass-1 crops it judges are written too.
@@ -93,6 +112,7 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
     outcome.trajectory_y = [float(frame.camera_position[HEIGHT_AXIS]) - cam_h]
 
     attempts_allowed = max(1, int(cfg.eval.attempts))
+    last_stop_m = float(getattr(cfg.eval, "last_step_stop_m", 0.0) or 0.0)
     dump = None
     if str(getattr(cfg.eval, "gt_dump_dir", "") or ""):
         from .gt_dump import KeyframeDump
@@ -112,12 +132,37 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
     while not env.episode_over:
         outcome.gt_view.observe(frame)
         action = agent.act(frame)  # updates agent.costmap from `frame`
+        if last_step_stop(action, outcome.steps, int(cfg.agent.max_steps),
+                          outcome.attempts_used < attempts_allowed,
+                          getattr(agent, "_target_obj_xy", None),
+                          frame.camera_position[list(PLANE)], last_stop_m):
+            action = "stop"
+            agent.stats["last_step_stop"] = agent.stats.get("last_step_stop", 0) + 1
         if action == "stop" and outcome.attempts_used < attempts_allowed:
             scored = attempt_succeeded(env, frame, cfg)
             outcome.attempt_log.append(
                 {"attempt": outcome.attempts_used, "step": outcome.steps,
                  "success": bool(scored)}
             )
+            # Which rule ended this stop and where the agent thought the target
+            # was (logging only). Named after the F4 failure family -- committed
+            # to the right track, stopped too far -- it was added to split.
+            _ap = getattr(agent, "approach", None)
+            _st = getattr(agent, "stats", {}) or {}
+            outcome.attempt_log[-1]["f4"] = {
+                "stop_reason": getattr(_ap, "stop_reason", None),
+                "diag": dict(getattr(_ap, "diag", {}) or {}),
+                "flags": {k: bool(getattr(_ap, k, False)) for k in
+                          ("at_viewpoint", "closing", "closed", "close_retreating", "returning", "returned")},
+                "agent_xy": [float(x) for x in frame.camera_position[list(PLANE)]],
+                "obj_xy": (None if getattr(agent, "_target_obj_xy", None) is None
+                           else [float(x) for x in agent._target_obj_xy]),
+                "candidate_id": (None if getattr(agent, "_candidate_id", None) is None
+                                 else int(agent._candidate_id)),
+                "stats": {k: v for k, v in _st.items() if isinstance(v, (int, float)) and any(
+                    s in k for s in ("approach", "close", "stale", "viewpoint", "stop", "terminal",
+                                     "retreat", "deadline", "absence", "recheck", "best_pose"))},
+            }
             if not scored:
                 # Not here after all. Keep the map, drop the thing it stopped
                 # on, and let it choose again.

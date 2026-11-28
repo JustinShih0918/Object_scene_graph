@@ -126,6 +126,7 @@ class ApproachPolicy:
             cur = self.diag.get("min_dist_to_goal_m")
             if cur is None or dg < cur:
                 self.diag["min_dist_to_goal_m"] = dg
+        stalled = self._stalled(agent_xy)
         self.retarget(agent_xy)
         det = self.nav._best_target_detection(frame)
 
@@ -144,6 +145,18 @@ class ApproachPolicy:
                  round(float(depth), 3) if depth is not None else None)
             )
             stop_reason: Optional[str] = None
+            # Seen close enough under an object-distance rule
+            # (`agent.approach_live_stop_m`) -> stop here, before any viewpoint
+            # logic, and without walking back to a "best" pose measured against
+            # the track centre.
+            live = self._live_close(det, frame, agent_xy)
+            if live is not None:
+                self.nav.stats["approach_live_stop"] = self.nav.stats.get("approach_live_stop", 0) + 1
+                if self.diag is not None:
+                    self.diag["live_stop_m"] = round(float(live), 3)
+                self.nav.state = State.DONE
+                self.stop_reason = "live"
+                return STOP_ACTION
             # When the goal IS a viewpoint, arriving at it is the stop
             # condition. A depth stop would fire en route -- the viewpoint sits
             # at 0.8-1.2 m and the depth threshold is 1.0 m -- and leave the
@@ -225,7 +238,11 @@ class ApproachPolicy:
             self.stop_reason = "retreat"
             return STOP_ACTION
 
-        if self.nav.step_count > self.nav._goto_deadline or self.steps_left <= 0:
+        if self.nav.step_count > self.nav._goto_deadline or self.steps_left <= 0 or stalled:
+            if stalled:
+                self.nav.stats["approach_stall"] = self.nav.stats.get("approach_stall", 0) + 1
+                if self.diag is not None:
+                    self.diag["stall_step"] = int(self.nav.step_count)
             look = self.nav.close_look.before_absence(frame, "deadline")
             if look is not None:
                 return look
@@ -236,7 +253,7 @@ class ApproachPolicy:
             if back is not None:
                 return back
             self.nav.state = State.DONE
-            self.stop_reason = "deadline"
+            self.stop_reason = "stall" if stalled else "deadline"
             return STOP_ACTION
         self.steps_left -= 1
         self.last_follow_none_reason = None
@@ -519,6 +536,63 @@ class ApproachPolicy:
             return float("inf")
         return float(np.linalg.norm(self.best_xy - obj_xy))
 
+    def _stalled(self, agent_xy: np.ndarray) -> bool:
+        """Has this approach stopped getting nearer its goal (`agent.approach_stall_steps`)?
+        Re-armed whenever the goal moves; never while closing or walking back."""
+        n = int(getattr(self.nav.cfg.agent, "approach_stall_steps", 0) or 0)
+        goal = self.nav._goal_xy
+        if n <= 0 or goal is None or self.closing or self.returning:
+            self._stall_goal = None
+            return False
+        dg = float(np.linalg.norm(np.asarray(agent_xy, dtype=float) - np.asarray(goal, dtype=float)))
+        key = tuple(np.round(np.asarray(goal, dtype=float).ravel()[:2], 2))
+        step = int(self.nav.step_count)
+        if getattr(self, "_stall_goal", None) != key:
+            self._stall_goal, self._stall_best, self._stall_step = key, dg, step
+            return False
+        if dg < self._stall_best - 0.2:
+            self._stall_best, self._stall_step = dg, step
+            return False
+        return dg > 0.4 and step - self._stall_step >= n
+
+    def _live_close(self, det, frame: FrameData, agent_xy: np.ndarray) -> Optional[float]:
+        """Horizontal distance to the seen target when it is within
+        `agent.approach_live_stop_m`, else None. Points = the detection's
+        mask pixels with valid depth, back-projected to the world; distance = the
+        configured quantile of their horizontal distances from the camera."""
+        cfg = self.nav.cfg.agent
+        limit = float(getattr(cfg, "approach_live_stop_m", 0.0) or 0.0)
+        if limit <= 0.0 or det is None:
+            return None
+        if float(det.score) < float(getattr(cfg, "approach_live_stop_min_score", 0.4)):
+            return None
+        ys, xs = np.nonzero(det.mask)
+        if ys.size == 0:
+            return None
+        z = frame.depth[ys, xs].astype(float)
+        ok = z > 1e-3
+        if int(ok.sum()) < 20:
+            return None
+        ys, xs, z = ys[ok], xs[ok], z[ok]
+        k = frame.intrinsics
+        pc = np.stack([(xs - k.cx) * z / k.fx, (ys - k.cy) * z / k.fy, z], axis=1)
+        pw = pc @ frame.T_wc[:3, :3].T + frame.T_wc[:3, 3]
+        hp = pw[:, list(PLANE)]
+        cam = frame.camera_position[list(PLANE)]
+        dist = np.linalg.norm(hp - cam[None, :], axis=1)
+        q = float(np.quantile(dist, float(getattr(cfg, "approach_live_stop_quantile", 0.3))))
+        if q > limit:
+            return None
+        obj = self.nav._target_obj_xy
+        slack = float(getattr(cfg, "approach_live_stop_track_m", 1.2))
+        if obj is not None and slack > 0.0:
+            centre = np.median(hp, axis=0)
+            if float(np.linalg.norm(centre - np.asarray(obj, dtype=float))) > slack:
+                self.nav.stats["approach_live_far_from_track"] = (
+                    self.nav.stats.get("approach_live_far_from_track", 0) + 1)
+                return None
+        return q
+
     def _note_best(self, agent_xy: np.ndarray) -> None:
         """Remember the closest the agent has stood to the committed track.
 
@@ -729,6 +803,7 @@ class ApproachPolicy:
         self.closed = False
         self.close_start_xy = None
         self.close_retreating = False
+        self._stall_goal = None
         # Per-APPROACH, exactly like the closing walk's state above. Left to the
         # per-episode reset it was a stale pose near the PREVIOUS target: the
         # next approach would find `here` greater than a `best_d` measured

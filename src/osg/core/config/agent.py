@@ -205,6 +205,43 @@ class AgentConfig:
     # depth stop at 1.0 m lands between the 0.8 m and 1.2 m rings. Navmesh mode
     # only -- the costmap path already pre-positions at a viewpoint.
     approach_to_viewpoint: bool = False
+    # Stop the moment the target is SEEN within this
+    # horizontal distance, whatever the approach was walking to. Under
+    # `approach_to_viewpoint` the depth stop is off (HM3D scores a ring pose, and
+    # stopping short of the ring loses there), but DualMap's rule is "within 1 m
+    # of the object", where being close IS the success. Watched on the debug
+    # video of s12 in_anchor 0116 bowl: the viewpoint goal sat on the bed, the
+    # agent circled the bed twice for 200 steps -- three times inside 0.95 m of
+    # the bowl it was looking at -- and stopped at the deadline 1.40 m away. Over
+    # the sweep arm, 15 of 28 right-object near misses (stopped 1.0-1.5 m) had
+    # the target in view at under 1.0 m depth earlier in the same approach.
+    # Distance = `approach_live_stop_quantile` of the horizontal distances of the
+    # detection's depth points (the near side of the object, which is what a
+    # box-distance rule measures). 0 = off. On DualMap's benchmark (372 trials,
+    # with the two flags below and the deadline sweep): 224 vs 212 without the
+    # three, the live stop ending 24 of the 43 trials gained and 5 of the 31
+    # lost; median success step 142 -> 97.
+    approach_live_stop_m: float = 0.0
+    approach_live_stop_quantile: float = 0.3
+    # The detection must be this sure, and its points' centre within this of the
+    # committed track's centre (the object being approached, not a look-alike
+    # passed on the way). The track may be stale by a median 0.7 m on in-anchor
+    # moves, hence the slack.
+    approach_live_stop_min_score: float = 0.4
+    approach_live_stop_track_m: float = 1.2
+    # End an approach that has stopped getting nearer to
+    # its goal: no 0.2 m gain on the best distance to the goal for this many steps
+    # while still farther than 0.4 m from it -> the deadline branch runs now
+    # (close look / absence / best pose / STOP). Over the sweep arm 60 approaches
+    # hit the 200-step deadline (median 240 steps, closest a median 0.87 m from a
+    # goal they never reached -- a viewpoint on a bed or behind furniture); 46 of
+    # them were on the wrong object, 10,569 steps spent. 0 = off.
+    approach_stall_steps: int = 0
+    # Object-derived goals (viewpoints, closing walk,
+    # nearest free cell) only on cells where the floor itself was observed --
+    # never on a bed or table top that 2D ray carving marked FREE. Falls back to
+    # the old choice when no observed-floor cell qualifies.
+    approach_goal_floor_seen: bool = False
     # Turns allowed on arriving at a viewpoint, sweeping in place until the
     # target is seen. The navmesh follower arrives on the path's heading, which
     # need not point at the target, and one frame from one heading is a thin

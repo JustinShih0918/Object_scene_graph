@@ -125,6 +125,11 @@ def _algorithm_fingerprint(cfg) -> dict:
         "room_classifier": str(cfg.scene_graph.room_classifier),
         "room_erode_iters": int(cfg.scene_graph.room_erode_iters),
         "fp_retraction": bool(cfg.scene_graph.fp_retraction),
+        # PresenceConfig is not otherwise fingerprinted; this one changes what the
+        # agent believes on load.
+        "revive_prior_target": bool(getattr(cfg.scene_graph.presence, "revive_prior_target", False)),
+        "revive_prior_target_log_odds": float(
+            getattr(cfg.scene_graph.presence, "revive_prior_target_log_odds", 0.0)),
         # FloorConfig is not otherwise fingerprinted. These three are the
         # load-bearing multi-storey switches an A/B here varies, and a flag that
         # cannot be seen in the algorithm diff is a flag an arm can change
@@ -267,6 +272,10 @@ def run_eval(cfg) -> dict:
             # "verify_relook_after_stale_stop"
             # "reachable_via_nearest_free" "navmesh_snap_on_agent_island"
             # "approach_close_last_metre_m" "approach_arrival_m"
+            # "approach_live_stop_m" "approach_live_stop_quantile"
+            # "approach_live_stop_min_score" "approach_live_stop_track_m"
+            # "approach_stall_steps" "approach_goal_floor_seen"
+            # "verify_deadline_sweep_steps" "verify_rank_candidates_by_appearance"
             # "verify_target_bypasses_bbox_gate"
             # "verify_terminal" "verify_unreachable_is_absorbing"
             # "viewpoint_stop_m" "voronoi_goal_near_m"
