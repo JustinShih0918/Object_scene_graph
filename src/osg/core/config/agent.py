@@ -334,6 +334,23 @@ class AgentConfig:
     # agent's own estimate of the track centre, so nothing is asked of the
     # simulator. 0 disables it.
     approach_stop_at_best_m: float = 0.0
+    # About to stop (path consumed, stall or deadline) with the committed track
+    # farther than `approach_nudge_m` and nearer than `approach_nudge_max_m`:
+    # face the track and step toward it until within it, blocked (a forward step
+    # gains < 3 cm) or `approach_nudge_steps` actions spent; once per approach.
+    # The closing walk's goal is the nearest clear costmap cell (0.8 m out beside
+    # a table) and pointnav calls arrival within `pointnav_arrival_m` (0.3) of it,
+    # so it ends 0.8-1.1 m from the object: 1.00/1.01/1.04/1.09 m stops on tracks
+    # 0.01 m from the truth. Pose only, no simulator query. Measured at 0.85 on
+    # DualMap's benchmark over `dualmap_osg_revive`: seeds 12/13 232 -> 236 of
+    # 372 (+9/-5; the seven direct gains turn the same attempt from 1.01-1.47 m
+    # into 0.76-0.95 m, every loss is a timeline shifted by an early nudge toward
+    # a moved object's old track), held-out seed 14 113 -> 116 of 186 (+3/-0).
+    # Gating it on a recent sighting of the target (N = 10 steps) scored 235: it
+    # removed four of the five losses and three of the seven direct gains. 0 = off.
+    approach_nudge_m: float = 0.0
+    approach_nudge_max_m: float = 1.6
+    approach_nudge_steps: int = 8
     # Where the closing walk gets its goal. `navmesh` asks the pathfinder, which
     # is ground-truth geometry and privileged in a sensor-only arm; `costmap`
     # asks the agent's own depth-built grid for the nearest cell to the object

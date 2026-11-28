@@ -275,6 +275,7 @@ def run_eval(cfg) -> dict:
             # "approach_live_stop_m" "approach_live_stop_quantile"
             # "approach_live_stop_min_score" "approach_live_stop_track_m"
             # "approach_stall_steps" "approach_goal_floor_seen"
+            # "approach_nudge_m" "approach_nudge_max_m" "approach_nudge_steps"
             # "verify_deadline_sweep_steps" "verify_rank_candidates_by_appearance"
             # "verify_target_bypasses_bbox_gate"
             # "verify_terminal" "verify_unreachable_is_absorbing"

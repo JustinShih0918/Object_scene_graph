@@ -76,6 +76,13 @@ class ApproachPolicy:
         self.closed = False
         self.close_start_xy: Optional[np.ndarray] = None
         self.close_retreating = False
+        # The nudge (`agent.approach_nudge_m`): stepping toward the track before
+        # a stop that would leave it just out of reach.
+        self.nudging = False
+        self.nudged = False
+        self.nudge_left = 0
+        self._nudge_prev_d: Optional[float] = None
+        self._nudge_reason: Optional[str] = None
         # The closest the agent has actually stood to the committed track during
         # this approach, and whether it has been walked back to. The pose an
         # approach ENDS in is not the closest one it reached: measured over 81
@@ -238,6 +245,13 @@ class ApproachPolicy:
             self.stop_reason = "retreat"
             return STOP_ACTION
 
+        if self.nudging:
+            nudge = self._nudge(frame, agent_xy)
+            if nudge is not None:
+                return nudge
+            self.nav.state = State.DONE
+            self.stop_reason = self._nudge_reason
+            return STOP_ACTION
         if self.nav.step_count > self.nav._goto_deadline or self.steps_left <= 0 or stalled:
             if stalled:
                 self.nav.stats["approach_stall"] = self.nav.stats.get("approach_stall", 0) + 1
@@ -252,6 +266,9 @@ class ApproachPolicy:
             back = self._return_to_best(frame, agent_xy)
             if back is not None:
                 return back
+            nudge = self._nudge(frame, agent_xy, "stall" if stalled else "deadline")
+            if nudge is not None:
+                return nudge
             self.nav.state = State.DONE
             self.stop_reason = "stall" if stalled else "deadline"
             return STOP_ACTION
@@ -314,6 +331,11 @@ class ApproachPolicy:
             back = self._return_to_best(frame, agent_xy)
             if back is not None:
                 return back
+            nudge = self._nudge(frame, agent_xy, "path_consumed")
+            if nudge is not None:
+                if self.diag is not None:
+                    self.diag["path_consumed_cause"] = self.last_follow_none_reason
+                return nudge
             self.nav.state = State.DONE
             self.stop_reason = "path_consumed"
             if self.diag is not None:
@@ -606,6 +628,52 @@ class ApproachPolicy:
         if d < self._best_distance():
             self.best_xy = np.asarray(agent_xy, dtype=float).copy()
 
+    def _nudge(self, frame: FrameData, agent_xy: np.ndarray, reason: Optional[str] = None) -> Optional[str]:
+        """About to stop farther than `agent.approach_nudge_m` from the committed
+        track: turn to face it and step toward it. Returns an
+        action while nudging, None when there is nothing (more) to do -- off,
+        already nudged this approach, near enough, too far to be an arrival,
+        blocked, or out of steps. `reason` is the stop it is deferring."""
+        lim = float(getattr(self.nav.cfg.agent, "approach_nudge_m", 0.0) or 0.0)
+        obj_xy = self.nav._target_obj_xy
+        if lim <= 0.0 or obj_xy is None or (self.nudged and not self.nudging):
+            return None
+        from ..planning.controller import FORWARD, TURN_LEFT, TURN_RIGHT, _wrap, agent_heading
+
+        stats = self.nav.stats
+        to_obj = np.asarray(obj_xy, dtype=float) - np.asarray(agent_xy, dtype=float)
+        d = float(np.linalg.norm(to_obj))
+        if not self.nudging:
+            self.nudged = True
+            far = float(getattr(self.nav.cfg.agent, "approach_nudge_max_m", 1.6) or 1.6)
+            if d <= lim or d > far:
+                return None
+            self.nudging = True
+            self.nudge_left = int(getattr(self.nav.cfg.agent, "approach_nudge_steps", 8) or 8)
+            self._nudge_prev_d = None
+            self._nudge_reason = reason
+            stats["approach_nudge_started"] = stats.get("approach_nudge_started", 0) + 1
+            if self.diag is not None:
+                self.diag["nudge_from_m"] = round(d, 3)
+        else:
+            blocked = self._nudge_prev_d is not None and d > self._nudge_prev_d - 0.03
+            if d <= lim or self.nudge_left <= 0 or blocked:
+                self.nudging = False
+                key = "blocked" if blocked else ("arrived" if d <= lim else "spent")
+                stats[f"approach_nudge_{key}"] = stats.get(f"approach_nudge_{key}", 0) + 1
+                if self.diag is not None:
+                    self.diag["nudge_to_m"] = round(d, 3)
+                    self.diag["nudge_end"] = key
+                return None
+        self.nudge_left -= 1
+        err = _wrap(float(np.arctan2(to_obj[1], to_obj[0])) - agent_heading(frame.T_wc))
+        if abs(err) > np.radians(15.0):
+            self._nudge_prev_d = None
+            return TURN_RIGHT if err > 0 else TURN_LEFT
+        self._nudge_prev_d = d
+        stats["approach_nudge_forward"] = stats.get("approach_nudge_forward", 0) + 1
+        return FORWARD
+
     def _return_to_best(self, frame: FrameData, agent_xy: np.ndarray) -> Optional[str]:
         """About to stop: if a closer pose was reached earlier, go back to it.
 
@@ -804,6 +872,11 @@ class ApproachPolicy:
         self.close_start_xy = None
         self.close_retreating = False
         self._stall_goal = None
+        self.nudging = False
+        self.nudged = False
+        self.nudge_left = 0
+        self._nudge_prev_d = None
+        self._nudge_reason = None
         # Per-APPROACH, exactly like the closing walk's state above. Left to the
         # per-episode reset it was a stale pose near the PREVIOUS target: the
         # next approach would find `here` greater than a `best_d` measured

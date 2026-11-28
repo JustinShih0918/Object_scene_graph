@@ -341,10 +341,8 @@ def test_the_five_flags_still_default_off():
     assert cfg.verification.rank_candidates_by_presence is False
 
 
-def test_the_revive_preset_is_two_flags_from_the_approach_stop_one():
-    """The two switches only pay together (rank alone +5/-5, revive alone +2/-0,
-    both +15/-7 on DualMap's 372 trials), so the preset that measures them must
-    stay exactly those two flags from the arm they were measured against."""
+def _preset_diff(base_name, preset_name):
+    """The flattened keys on which two composed presets differ, and the second one."""
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf
 
@@ -353,8 +351,8 @@ def test_the_revive_preset_is_two_flags_from_the_approach_stop_one():
     register_configs()
     root = Path(__file__).resolve().parents[2] / "configs"
     with initialize_config_dir(config_dir=str(root), version_base="1.3"):
-        base = compose(config_name="config", overrides=["+experiment=dualmap_osg_approach_stop"])
-        revive = compose(config_name="config", overrides=["+experiment=dualmap_osg_revive"])
+        base = compose(config_name="config", overrides=[f"+experiment={base_name}"])
+        preset = compose(config_name="config", overrides=[f"+experiment={preset_name}"])
 
     def flat(cfg, prefix=""):
         out = {}
@@ -366,11 +364,26 @@ def test_the_revive_preset_is_two_flags_from_the_approach_stop_one():
                 out[key] = v
         return out
 
-    a, b = flat(base), flat(revive)
-    differ = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+    a, b = flat(base), flat(preset)
+    return {k for k in set(a) | set(b) if a.get(k) != b.get(k)}, preset
+
+
+def test_the_revive_preset_is_two_flags_from_the_approach_stop_one():
+    """The two switches only pay together (rank alone +5/-5, revive alone +2/-0,
+    both +15/-7 on DualMap's 372 trials), so the preset that measures them must
+    stay exactly those two flags from the arm they were measured against."""
+    differ, revive = _preset_diff("dualmap_osg_approach_stop", "dualmap_osg_revive")
     assert differ == {
         "scene_graph.presence.revive_prior_target",
         "verification.rank_candidates_by_appearance",
     }, f"the presets differ on more than the two switches: {sorted(differ)}"
     assert revive.scene_graph.presence.revive_prior_target is True
     assert revive.verification.rank_candidates_by_appearance is True
+
+
+def test_the_nudge_preset_is_one_flag_from_the_revive_one():
+    """The nudge was measured against `dualmap_osg_revive` (232 -> 236 of 372, held-out
+    113 -> 116 of 186); the preset that carries it must stay that one flag away."""
+    differ, nudge = _preset_diff("dualmap_osg_revive", "dualmap_osg_nudge")
+    assert differ == {"agent.approach_nudge_m"}, f"the presets differ on more than the nudge: {sorted(differ)}"
+    assert nudge.agent.approach_nudge_m == 0.85

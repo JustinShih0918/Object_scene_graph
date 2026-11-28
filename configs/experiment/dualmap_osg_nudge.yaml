@@ -1,0 +1,25 @@
+# @package _global_
+#
+# `dualmap_osg_revive` plus the nudge, off by default:
+#
+#   agent.approach_nudge_m   0.85  about to stop (path consumed, stall, deadline)
+#                                  0.85-1.6 m from the committed track: face it
+#                                  and step toward it, at most 8 actions, until
+#                                  within 0.85 m or a step gains < 3 cm
+#
+# The closing walk ends on the nearest clear costmap cell, ~0.8 m from the object,
+# and pointnav calls arrival 0.3 m from that, so in-anchor stops land at 1.00-1.09 m
+# on tracks that are right. Measured (outputs/dmv2): seeds 12/13 232 -> 236 of 372
+# (+9/-5, sign p = 0.42): static 103 -> 104 of 158, in-anchor 70 -> 73 of 108,
+# cross-anchor 59 either way; DualMap's rerun 198, paired 77 won / 39 lost. Seven
+# gains are the nudge itself (the same attempt from 1.01-1.47 m to 0.76-0.95 m);
+# the five losses are timelines shifted by an early nudge toward a moved object's
+# old track. Held-out seed 14 (second use; the first chose `dualmap_osg_revive`):
+# 113 -> 116 of 186 (+3/-0, all three the nudge itself), DualMap 105. Seeds 12-14
+# pooled: 352 of 558 against DualMap's 303 (115 won / 66 lost, p = 0.0003).
+defaults:
+  - dualmap_osg_revive
+  - _self_
+
+agent:
+  approach_nudge_m: 0.85
