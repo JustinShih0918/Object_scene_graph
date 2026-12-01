@@ -20,8 +20,10 @@ docker exec -it docker-nav-1 bash
 The five ASCENT perception models run in a *second* conda env (`/opt/conda/envs/ascent`,
 built by the single `docker/Dockerfile`; containers from before that merge fall back to
 `/workspace/.conda-envs/ascent`) because BLIP-2's `lavis` and habitat-sim cannot share an
-interpreter. They are served over HTTP on ports 13182–13186 by `bash scripts/serve_perception.sh`
-(tmux session `osg_models`; `--stop` to tear down).
+interpreter. They are served over HTTP on ports 13182–13186 by `bash scripts/serve_perception.sh --all`
+(tmux session `osg_models`; `--stop` to tear down). The default composition calls BLIP-2 alone -- its
+target and stair detector is a local YOLOE-11s (`detector: yoloe_query`) -- so the bare script starts
+just that one; the presets measured on ASCENT's served detectors (`detector: dfine`) need all five.
 
 For CPU-only work: `pip install -e '.[dev]'`.
 

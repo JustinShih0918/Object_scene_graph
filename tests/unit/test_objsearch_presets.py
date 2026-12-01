@@ -61,6 +61,11 @@ def test_the_default_is_the_s71_arm_with_m1_m2b_the_heading_memory_and_no_llm():
     s71 = _compose("+experiment=ascentnav")
     for c in (default, no_llm, s71):
         c.pop("experiment", None)
+    # The one difference since the model cleanup: the default detects with a
+    # local YOLOE-11s, the presets measured on ASCENT's served D-FINE pin it.
+    assert default["detector"]["name"] == "yoloe_query"
+    assert no_llm["detector"]["name"] == s71["detector"]["name"] == "dfine"
+    default["detector"] = no_llm["detector"]
     assert default == no_llm
     on = {k: v for k, v in default["agent"]["search"].items() if s71["agent"]["search"][k] != v}
     assert on == {"storey_belief": True, "verify_climb": True, "climb_fail_cap": 2,
@@ -76,7 +81,7 @@ def test_the_default_is_the_s71_arm_with_m1_m2b_the_heading_memory_and_no_llm():
 def test_climb_still_composes_to_the_s87_default():
     """`objsearch_climb` pins `agent: s87` with the LLM ranker, as S87 ran."""
     climb = _compose("+experiment=objsearch_climb")
-    s87 = _compose("agent=s87", "exploration=s71", "scene_graph=place365")
+    s87 = _compose("agent=s87", "exploration=s71", "scene_graph=place365", "detector=dfine")
     for c in (climb, s87):
         c.pop("experiment", None)
     assert climb == s87
@@ -95,7 +100,7 @@ def test_the_robot_presets_keep_the_room_layer_and_the_ranker():
 def test_storey_still_composes_to_the_s86_default():
     """`objsearch_storey` pins `agent: s86`, so S85/S86 re-run as measured."""
     storey = _compose("+experiment=objsearch_storey")
-    s86 = _compose("agent=s86", "exploration=s71", "scene_graph=place365")
+    s86 = _compose("agent=s86", "exploration=s71", "scene_graph=place365", "detector=dfine")
     for c in (storey, s86):
         c.pop("experiment", None)
     assert storey == s86

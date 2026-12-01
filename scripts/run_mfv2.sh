@@ -34,6 +34,7 @@
 #            no_presence / no_search / no_belief / no_gate / no_route / no_arrival /
 #            affinity_llm / affinity_flat; oracle (privileged, a ceiling). The no_vlm
 #            ablations were deleted with the absence VLM (2026-11); their runs stay.
+#   osg_slim  the final arm with no language model at all (osg_vet_live_no_floor_llm on `llm: none`)
 #   osg_mouth_walk_<x>  the final arm with ONE change: no_presence / no_search /
 #            no_belief / no_gate / no_route / no_arrival / affinity_llm / affinity_flat
 #            remove or swap a component; vet and oracle (privileged, a ceiling) add one

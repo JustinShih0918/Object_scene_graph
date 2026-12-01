@@ -1,25 +1,29 @@
-# The default: ASCENT's control flow on ASCENT's served models, sensor-only,
-# plus the storey belief and the climb verification of S83 and the on-stairs
-# heading memory of S87 (`agent: s87`), and since S89 WITHOUT ASCENT's LLM
-# frontier ranker and the two models that only wrote its prompt (RAM++ tags,
-# Places365 rooms: `exploration: s89`, `scene_graph: default`). On
-# `scenes20_ep0to4` 70/100 against 65/100 without the search additions;
-# held-out `scenes20_ep5to9` 62 against 58 (docs/history/AB_RESULTS.md
-# S85-S89; with the LLM ranker, S87: 70 and 63, `+experiment=objsearch_climb`).
-# Without any addition it is the S71 arm, `+experiment=ascentnav` (63.0% /
-# 0.36 SPL in S71, 65/100 in S83; native ASCENT on the same 100 episodes:
-# 65.0% / 0.36).
+# The default: ASCENT's control flow, sensor-only, plus the storey belief and
+# the climb verification of S83 and the on-stairs heading memory of S87
+# (`agent: s87`), and since S89 WITHOUT ASCENT's LLM frontier ranker and the
+# two models that only wrote its prompt (RAM++ tags, Places365 rooms:
+# `exploration: s89`, `scene_graph: default`). On `scenes20_ep0to4` 70/100
+# against 65/100 without the search additions; held-out `scenes20_ep5to9` 62
+# against 58 (docs/history/AB_RESULTS.md S85-S89; with the LLM ranker, S87: 70
+# and 63, `+experiment=objsearch_climb`). Those numbers were measured on
+# ASCENT's served detectors (D-FINE + MobileSAM, GroundingDINO for stairs),
+# which `+experiment=objsearch_no_llm` keeps; this default has since put a
+# local YOLOE-11s in both roles (`detector: yoloe_query`), so they are not this
+# composition's numbers. Without any addition it is the S71 arm,
+# `+experiment=ascentnav` (63.0% / 0.36 SPL in S71, 65/100 in S83; native
+# ASCENT on the same 100 episodes: 65.0% / 0.36).
 #
-#   bash scripts/serve_perception.sh          # the five model servers, once
+#   bash scripts/serve_perception.sh          # BLIP-2, the one served model it calls
 #   python scripts/run_eval.py                # this config, on the 100-episode split
 #
-# It needs the servers (RAM++'s is no longer called) and no LLM; the run
-# refuses to start if a server it calls is down. Pre-S71 presets pull
-# `legacy_defaults` to get the old base back.
+# It needs BLIP-2's server (value map + commit gate) and no LLM; the run refuses
+# to start if it is down. Presets on ASCENT's served detectors need all five
+# (`serve_perception.sh --all`). Pre-S71 presets pull `legacy_defaults` to get
+# the old base back.
 defaults:
   - base_config
   - agent: s87
-  - detector: dfine
+  - detector: yoloe_query
   - scene_graph: default
   - exploration: s89
   - llm: qwen_local

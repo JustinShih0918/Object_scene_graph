@@ -1,0 +1,27 @@
+# @package _global_
+#
+# The Benchmark v2 final arm with no language model anywhere:
+# `mfv2_osg_vet_live_no_floor_llm` (the final arm without the storey LLM) on
+# `llm: none`, so the affinity prior answers from its cache file and nothing
+# reaches an endpoint. What it loads: YOLOE-11L-seg at 1280 px with its text
+# encoder MobileCLIP-BLT, FastSAM-s and MobileCLIP-S2 (region proposals, the
+# STOP gate's recogniser, the vetting) and the PointNav policy. No served
+# model, no LLM, no VLM.
+#
+# Why the storey LLM goes: 135 vs 136 of 219 without it (9 won / 10 lost,
+# sign p 1.0; `mfv2_osg_vet_live_no_floor_llm`), and its NIM key has answered
+# 403 since 2026-11-25. The affinity prior never called out on this benchmark
+# (the reference run's smoke counted 0 chat completions).
+#
+# Measured (2026-12-01, outputs/mfv2_slim/slim_s42-44, seeds 42-44): 135/219,
+# all 219 episodes step-for-step identical to `mfv2_osg_vet_live_no_floor_llm`
+# (mfv2_ref/novlm_nollm, same steps, attempts and goal commits).
+#
+#   bash scripts/run_mfv2.sh osg_slim <seed>
+defaults:
+  - mfv2_osg_vet_live_no_floor_llm
+  - override /llm: none
+  - _self_
+
+llm:
+  text_model: ""        # a preset below names the NIM model; nothing here calls one

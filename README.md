@@ -60,7 +60,8 @@ For CPU-only development, `pip install -e '.[dev]'` and `pytest tests/unit -q` (
 ## Quick start
 
 ```bash
-bash scripts/serve_perception.sh                 # the five model servers (tmux `osg_models`); --stop to tear down
+bash scripts/serve_perception.sh                 # BLIP-2, the one server the default calls (tmux `osg_models`;
+                                                 # --all for all five, --stop to tear down)
 python scripts/smoke_habitat.py && python scripts/smoke_ollama.py
 python scripts/run_eval.py eval.num_episodes=3   # a smoke run of the default arm
 python scripts/run_eval.py +experiment=dualmap_osg_unified 'dualmap.scenes=[00829-QaLdnwvtxbs]' \

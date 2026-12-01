@@ -18,6 +18,7 @@
 #   python scripts/run_eval.py +experiment=objsearch_relay \
 #       eval.behaviour_log=true agent.search.trace=true output_dir=outputs/<name>
 defaults:
+  - override /detector: dfine        # as measured: ASCENT's served D-FINE + MobileSAM (the default is now yoloe_query)
   - override /agent: s86
   - override /exploration: s71        # with the LLM ranker, as measured (S89 removed it)
   - override /scene_graph: place365

@@ -16,6 +16,7 @@
 # a sensor-only arm (CLAUDE.md).
 defaults:
   - osg_unified_pipeline
+  - override /detector: dfine        # as measured: ASCENT's served D-FINE + MobileSAM (the default is now yoloe_query)
   - override /eval: hm3d_val_mini
   - override /verification: "off"      # reproducible: the VLM is not deterministic
   - _self_

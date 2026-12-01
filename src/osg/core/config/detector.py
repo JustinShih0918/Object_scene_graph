@@ -59,6 +59,16 @@ class DetectorConfig:
     gdino_target_url: str = ""
     gdino_target_conf: float = 0.35
     gdino_stair_conf: float = 0.60
+    # Who supplies the detector half of the ascentnav stair fusion
+    # (`build_stair_detector`): `gdino`, the served GroundingDINO above with
+    # MobileSAM masks; `yoloe`, a local YOLOE prompted with `stair_prompt`,
+    # every mask scoring >= `stair_conf` unioned (`YoloeStairDetector`: 0.05
+    # recalls 0.370 of 1,088 stair frames against GroundingDINO's 0.309 at the
+    # same false-write rate, 0.3 only 0.138). `detector: yoloe_query` picks it.
+    stair_detector: str = "gdino"
+    stair_weights: str = "data/weights/yoloe-11s-seg.pt"
+    stair_prompt: str = "stairs"
+    stair_conf: float = 0.05
     # Raise `PerceptionUnavailable` on any served-model failure instead of
     # returning a neutral value. The ascentnav preset turns this on.
     strict: bool = False

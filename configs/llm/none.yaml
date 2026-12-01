@@ -1,0 +1,11 @@
+defaults:
+  - base_ollama
+
+# No language model. Every client that needs one is built without it: the
+# affinity prior answers from its cache file only (`exploration.affinity_cache`;
+# a target it does not hold gets no prior instead of a call), and the floor
+# planner, the frontier text scorer and the verifier must be off already.
+base_url: ""
+api_key: ""
+text_model: ""
+vlm_model: ""

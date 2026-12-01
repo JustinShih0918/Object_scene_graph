@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # ASCENT's perception models, as HTTP services, for the OSG side to call.
 #
-#   bash scripts/serve_perception.sh          # start
+#   bash scripts/serve_perception.sh          # start BLIP-2, the one the default calls
+#   bash scripts/serve_perception.sh --all    # all five, for the presets on ASCENT's
+#                                             # served detectors (`detector: dfine`)
 #   bash scripts/serve_perception.sh --stop
 #
 # Process-per-model over HTTP is ASCENT's own architecture (`model_api/`), not a
@@ -14,6 +16,11 @@
 #   gdino    :13184  GroundingDINO, the detector half of the stair fusion
 #   ram      :13185  RAM++, per-step scene tags for the LLM prompt
 #   dfine    :13186  D-FINE, ASCENT's closed-set COCO target detector
+#
+# The default (`detector: yoloe_query`) detects its target and its stairs with a
+# local YOLOE-11s, so of these it calls BLIP-2 alone. `--all` is for what was
+# measured on the served stack: `ascentnav` and every preset built on it
+# (ASCENT's baselines, the pass-1 mapping runs), the objsearch ladder, nav2_habitat.
 set -eo pipefail
 cd "$(dirname "$0")/.."
 
@@ -49,10 +56,12 @@ launch() {  # name module port
          $ASCENT_PYTHON -m $2 --port $3 2>&1 | tee debug/vlm_logs/$1.log"
 }
 launch blip2itm model_api.blip2itm_out       13182
-launch sam      model_api.sam_out            13183
-launch gdino    model_api.grounding_dino_out 13184
-launch ram      model_api.ram_out            13185
-launch dfine    model_api.dfine_out          13186
+if [ "${1:-}" = "--all" ]; then
+    launch sam      model_api.sam_out            13183
+    launch gdino    model_api.grounding_dino_out 13184
+    launch ram      model_api.ram_out            13185
+    launch dfine    model_api.dfine_out          13186
+fi
 
 cat <<EOF
 Started '$SESSION'. Weights load for up to ~90s. Check with:

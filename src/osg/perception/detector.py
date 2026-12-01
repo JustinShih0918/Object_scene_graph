@@ -548,6 +548,105 @@ class DFineDetector(Detector):
         return out
 
 
+class YoloeQueryDetector(Detector):
+    """YOLOE prompted with the query alone, in D-FINE's place under ascentnav.
+
+    It speaks `DFineDetector`'s interface, so the transcription is untouched:
+    every caller passes the query first to `set_vocabulary`
+    (`navigation/agent.py`) and keeps only the boxes labelled with it
+    (`_filter_target`). Here the query is the ONLY prompt, every box comes back
+    labelled with it, the mask is YOLOE's own (no MobileSAM), `set_mask_labels`
+    has nothing to skip, and `last_weak` stays empty because YOLOE returns
+    nothing under its gate.
+
+    What it replaces is two served models plus MobileSAM for one role: D-FINE
+    is closed-set COCO, so a query COCO cannot name went to GroundingDINO by
+    name. What it costs, measured: on HM3D's six COCO classes S74 put YOLOE at
+    0.3 in D-FINE's place and SR went 63 -> 58 (4 wins / 9 losses, p = 0.27),
+    D-FINE's precision 0.125 higher at equal recall offline; on non-COCO names
+    YOLOE is the better one (offline AP 0.294 against GroundingDINO's 0.214).
+    The trade is one local model that can name anything.
+    """
+
+    def __init__(
+        self,
+        weights: str = "data/weights/yoloe-11s-seg.pt",
+        conf: float = 0.3,
+        imgsz: int = 640,
+        half: bool = True,
+        device: str = "cuda",
+        class_conf: Optional[Dict[str, float]] = None,
+        inner: Optional[Detector] = None,
+        **_ignored: object,
+    ) -> None:
+        self._inner = inner if inner is not None else YoloeDetector(
+            weights=weights, conf=conf, imgsz=imgsz, half=half, device=device,
+            class_conf=class_conf,
+        )
+        self._query = ""
+        self.last_weak: List[tuple] = []
+        self.n_calls = 0
+
+    def set_vocabulary(self, classes: List[str]) -> None:
+        query = str(classes[0]).strip().lower().replace("_", " ") if classes else ""
+        self._query = query
+        if query:
+            self._inner.set_vocabulary([query])
+
+    def set_mask_labels(self, labels: Optional[List[str]]) -> None:
+        """Nothing to skip: YOLOE's masks come with its boxes."""
+
+    def detect(self, rgb: np.ndarray) -> List[Detection]:
+        self.last_weak = []
+        if not self._query:
+            return []
+        self.n_calls += 1
+        dets = self._inner.detect(rgb)
+        for det in dets:
+            det.label = self._query
+        return dets
+
+
+class YoloeStairDetector:
+    """The detector half of ASCENT's stair fusion, from a local YOLOE.
+
+    In GroundingDINO's place (`perception/ascent_models.py`,
+    `GroundingDinoStairDetector`): YOLOE prompted with `stairs`, every mask
+    scoring at least `conf` unioned, None when there is none. The map's rule is
+    ASCENT's and unchanged: the union is ANDed with RedNet's stair class, and
+    read only beside more than 20 RedNet stair pixels (`obstacle_map.py:527-541`).
+
+    `conf` is 0.05, not the target's 0.3: over 1,088 frames YOLOE at 0.05
+    recalls 0.370 of the stair frames against GroundingDINO's 0.309 at the same
+    false-write rate (0.0033), and at 0.3 only 0.138. Measured offline only;
+    no navigation run compares the two.
+    """
+
+    def __init__(
+        self,
+        weights: str = "data/weights/yoloe-11s-seg.pt",
+        prompt: str = "stairs",
+        conf: float = 0.05,
+        imgsz: int = 640,
+        half: bool = True,
+        device: str = "cuda",
+        inner: Optional[Detector] = None,
+    ) -> None:
+        self._inner = inner if inner is not None else YoloeDetector(
+            weights=weights, conf=conf, imgsz=imgsz, half=half, device=device,
+        )
+        self._inner.set_vocabulary([prompt])
+        self.counters: dict = {}
+
+    def mask(self, rgb: np.ndarray, img_b64: Optional[str] = None) -> Optional[np.ndarray]:
+        """Union of the `stairs` masks, or None when there are none."""
+        union = None
+        for det in self._inner.detect(rgb):
+            m = np.asarray(det.mask, bool)
+            union = m if union is None else (union | m)
+        return union
+
+
 class StubDetector(Detector):
     """Returns queued detections (tests / pipeline development without GPU)."""
 

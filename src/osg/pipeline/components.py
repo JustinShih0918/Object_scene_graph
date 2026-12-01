@@ -68,6 +68,17 @@ def build_detector(cfg):
             half=cfg.detector.half,
             device=cfg.detector.device,
         )
+    if cfg.detector.name == "yoloe_query":
+        from ..perception.detector import YoloeQueryDetector
+
+        return YoloeQueryDetector(
+            weights=cfg.detector.weights,
+            conf=cfg.detector.conf,
+            class_conf=dict(cfg.detector.class_conf or {}),
+            imgsz=cfg.detector.imgsz,
+            half=cfg.detector.half,
+            device=cfg.detector.device,
+        )
     if cfg.detector.name == "dfine":
         from ..perception.detector import DFineDetector
 
@@ -227,13 +238,28 @@ def build_nav2_driver(cfg, env):
 
 
 def build_stair_detector(cfg):
-    """GroundingDINO `stair` boxes + MobileSAM masks -- the detector half of
-    ASCENT's stair fusion. Only under the strict fusion; the union does not
+    """The detector half of ASCENT's stair fusion: GroundingDINO `stair` boxes
+    + MobileSAM masks (`detector.stair_detector: gdino`), or a local YOLOE's
+    `stairs` masks (`yoloe`). Only under the strict fusion; the union does not
     read it."""
     if str(getattr(cfg.agent, "policy", "")) != "ascentnav":
         return None
     if str(getattr(cfg.agent, "stair_up_mode", "ascent")) != "ascent":
         return None
+    kind = str(getattr(cfg.detector, "stair_detector", "gdino"))
+    if kind == "yoloe":
+        from ..perception.detector import YoloeStairDetector
+
+        return YoloeStairDetector(
+            weights=str(cfg.detector.stair_weights),
+            prompt=str(cfg.detector.stair_prompt),
+            conf=float(cfg.detector.stair_conf),
+            imgsz=cfg.detector.imgsz,
+            half=cfg.detector.half,
+            device=cfg.detector.device,
+        )
+    if kind != "gdino":
+        raise ValueError(f"detector.stair_detector must be 'gdino' or 'yoloe', got {kind!r}")
     from ..perception.ascent_models import GroundingDinoStairDetector
 
     return GroundingDinoStairDetector(
@@ -271,7 +297,8 @@ def probe_served_models(cfg) -> None:
     if str(getattr(cfg.exploration, "value_model", "clip")) == "blip2itm" and bool(cfg.exploration.value_map):
         endpoints["blip2itm"] = str(getattr(cfg.exploration, "value_blip2_url", "http://localhost:13182/blip2itm"))
     if (str(getattr(cfg.agent, "policy", "")) == "ascentnav"
-            and str(getattr(cfg.agent, "stair_up_mode", "ascent")) == "ascent"):
+            and str(getattr(cfg.agent, "stair_up_mode", "ascent")) == "ascent"
+            and str(getattr(cfg.detector, "stair_detector", "gdino")) == "gdino"):
         endpoints["gdino"] = str(getattr(cfg.detector, "gdino_url", "http://localhost:13184/gdino"))
     if bool(getattr(cfg.exploration, "ram_tags", False)):
         endpoints["ram"] = str(getattr(cfg.exploration, "ram_url", "http://localhost:13185/ram"))
@@ -409,6 +436,8 @@ def unload_ollama_models(cfg) -> None:
     import urllib.request
 
     host = str(cfg.llm.base_url).rsplit("/v1", 1)[0]
+    if not host:
+        return  # `llm: none` -- no endpoint, nothing to unload
     models = {cfg.llm.text_model, cfg.llm.vlm_model}
     if cfg.verification.enabled:
         models.add(cfg.verification.vlm_model)

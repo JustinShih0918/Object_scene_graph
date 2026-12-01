@@ -1,0 +1,17 @@
+defaults:
+  - base_yoloe
+
+# YOLOE-11s prompted with the query alone, in D-FINE's place under ascentnav
+# (`YoloeQueryDetector`), and the same YOLOE prompted with "stairs" in
+# GroundingDINO's place in the stair fusion (`YoloeStairDetector`). Both load
+# here, so the only model the ascentnav default still serves is BLIP-2.
+#
+# Measured cost on HM3D's six COCO classes: S74 (YOLOE at 0.3 for D-FINE at
+# 0.8) SR 63 -> 58, 4 wins / 9 losses, p = 0.27. `detector: dfine` is the
+# served stack it replaces, and every preset measured on it pins it.
+name: yoloe_query
+weights: data/weights/yoloe-11s-seg.pt
+imgsz: 640
+conf: 0.3
+strict: true         # BLIP-2 is still served: a dead server raises PerceptionUnavailable
+stair_detector: yoloe

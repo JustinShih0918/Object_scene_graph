@@ -26,6 +26,7 @@
 #       eval.behaviour_log=true output_dir=outputs/<name>
 # The default since S89; the preset pins it so S89 re-runs by name.
 defaults:
+  - override /detector: dfine        # as measured: ASCENT's served D-FINE + MobileSAM (the default is now yoloe_query)
   - override /agent: s87
   - override /exploration: s89
   - override /scene_graph: default

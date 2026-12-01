@@ -1,0 +1,18 @@
+# @package _global_
+#
+# The DualMap final arm (`dualmap_osg_nudge`) on `llm: none`: the same models
+# -- YOLOE-11L-seg at 1280 px with its text encoder MobileCLIP-BLT, FastSAM-s
+# and MobileCLIP-S2 (region proposals, appearance ranking), the PointNav
+# policy -- and no endpoint behind the affinity prior. It never called one:
+# every target's answer is in the cache, and the storey LLM, the frontier text
+# scorer and the verifier are already off.
+#
+# Measured (2026-12-01, outputs/dmv2/dmSlim_s12|13): 236/372, all 372 trials
+# step-for-step identical to dmFinal (same steps, attempts and goal commits).
+defaults:
+  - dualmap_osg_nudge
+  - override /llm: none
+  - _self_
+
+llm:
+  text_model: ""        # a preset below names the NIM model; nothing here calls one
