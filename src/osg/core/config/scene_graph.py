@@ -120,16 +120,15 @@ class EllipsoidConfig:
     extent_pad_m: float = 0.0
     # The axis along the view, which one depth image cannot see the back of:
     # "lateral" = the horizontal half-width (objects are about as deep as they
-    # are wide), "mean_ab" = (lateral + vertical)/2 as the moments init does,
-    # "thickness" = what the visible surface spans, at least `min_axis_m`.
+    # are wide), "thickness" = what the visible surface spans, at least
+    # `min_axis_m`.
     depth_axis: str = "lateral"
     # Where a points fit takes its horizontal axes from. "fit" = the line of
     # sight (one view) or the points' principal axis (several); "manhattan" =
     # the room's dominant wall direction from depth normals
-    # (point_buffer.ManhattanFrame), the nearest of its four; "world" = the
-    # world axes, which in HM3D happen to be the walls' (a reference, not a
-    # deployable choice). Refitting the dev buffers in the world axes lifted
-    # IoU 0.170 -> 0.267 (S78).
+    # (point_buffer.ManhattanFrame), the nearest of its four. The reference
+    # it stands in for, HM3D's world axes (which happen to be the walls'),
+    # lifted the dev buffers' IoU 0.170 -> 0.267 (S78).
     yaw_mode: str = "fit"
     min_axis_m: float = 0.02
     # Pixels per detection the cleaning keeps at most (evenly strided, no RNG).
@@ -147,23 +146,18 @@ class EllipsoidConfig:
     buffer_cap: int = 6000
     view_range_m: Tuple[float, float] = (0.3, 4.5)
     min_valid_frac: float = 0.5
-    # Let a truncated view (bbox at the image edge) add its points too. Its
-    # surface is real, only incomplete, and a buffer accumulates pieces; a
-    # large object touches the edge in nearly every view, so the rule kept 91
-    # dev tracks (median 1.8 m) out of the buffer entirely: IoU 0.036 (S78).
-    buffer_truncated: bool = False
 
-    # Fused geometry (AB_RESULTS S81). The buffer takes EVERY view a track is
-    # associated with -- no view gate -- as the raw depth under the mask,
-    # each view reduced to its largest DBSCAN cluster, ConceptGraphs' point
-    # fusion; the track's geometry is then the world AABB of the buffer's
-    # largest cluster (R = I), refit whenever the buffer has grown by
-    # `fuse_refit_growth`, with no centre-move limit and no 2D refine. A
-    # detection's views do not move while seen, only while unseen, so fusing
-    # every view of one session is safe. Offline, I6r1_s5's association with
-    # this geometry: IoU 0.294 -> 0.424, centre 0.255 -> 0.182 m; without the
-    # DBSCAN steps IoU 0.054. Needs `buffer`.
-    fuse: bool = False
+    # Fused geometry (AB_RESULTS S81), what `fuse_report` reports. A fused
+    # buffer takes EVERY view a track is associated with -- no view gate -- as
+    # the raw depth under the mask, each view reduced to its largest DBSCAN
+    # cluster, ConceptGraphs' point fusion; the box is the world AABB of one
+    # of its clusters (R = I), refit whenever the buffer has grown by
+    # `fuse_refit_growth`. A detection's views do not move while seen, only
+    # while unseen, so fusing every view of one session is safe. Offline,
+    # I6r1_s5's association with this geometry: IoU 0.294 -> 0.424, centre
+    # 0.255 -> 0.182 m; without the DBSCAN steps IoU 0.054. (S81's online
+    # variant, the box as the track's own geometry, fed it back into
+    # association and lost purity; it is gone.)
     fuse_voxel_m: float = 0.025
     fuse_eps_m: float = 0.1
     fuse_min_pts: int = 10
@@ -182,10 +176,10 @@ class EllipsoidConfig:
     # The sensor's clamp (eval.depth_min_m / depth_max_m): a pixel pinned to
     # either end is not a measurement.
     fuse_depth_range_m: Tuple[float, float] = (0.5, 5.0)
-    # Report the fused box, associate with the ellipsoid (S82). The same
-    # fused buffer and box as `fuse` (every `fuse_*` knob above applies), kept
-    # beside the track as `extent` while the ellipsoid, its buffer, refine,
-    # association and linking run exactly as with this off. Online, `fuse`
+    # Report the fused box, associate with the ellipsoid (S82). The fused
+    # buffer and box above (every `fuse_*` knob applies), kept beside the
+    # track as `extent` while the ellipsoid, its buffer, refine, association
+    # and linking run exactly as with this off. Online, S81's box-as-geometry
     # fed the grown box back into 2D association: a box spanning a pile of
     # touching pillows pulled in the neighbours' detections and grew again
     # (S81 test: purity 0.935 -> 0.911). With association fixed, the same box
@@ -193,8 +187,7 @@ class EllipsoidConfig:
     # the DBSCAN cluster NEAREST the ellipsoid, not the largest: 2D
     # association matches in the image, so a buffer can also hold a far
     # detection of another object (a toy airplane's track reported a chair
-    # 5 m away); with no cluster yet the ellipsoid is reported. Ignored when
-    # `fuse` is on (the box is then the geometry itself). The report is what
+    # 5 m away); with no cluster yet the ellipsoid is reported. The report is what
     # `ObjectLayer.center_of`, the scene graph's container geometry and the
     # viewpoint ring read (`objects.linking.reported_geometry`). Off here (the
     # group is off); on in `mfv2_osg_vet_live_ellipsoid_v3`, adopted by
@@ -202,52 +195,14 @@ class EllipsoidConfig:
     # centre median went 13 -> 27 mm (p = 0.09).
     fuse_report: bool = False
 
-    # Cross-label association and merge (S81). The detector names one object
-    # by several labels across views (cabinet/shelf, picture/mirror,
-    # chair/stool): 81% of I6r1's pass-1 extra tracks carry another label than
-    # their object's main track, and the label gate opens a track per name.
-    # `xlabel_overlap` > 0: a detection still unmatched after the same-label
-    # 3D pass joins the other-label track whose buffer voxels hold at least
-    # this share of its cleaned points, when the two are of comparable size
-    # (`xlabel_size_ratio`: the smaller's largest world extent over the
-    # larger's) -- the guard for an object lying on, and masked together
-    # with, its support (dev offline: (bed, toy airplane) pairs).
-    xlabel_overlap: float = 0.0
-    xlabel_size_ratio: float = 0.5
-    # Every `xlabel_merge_every` keyframes, fold track pairs of any label
-    # whose buffers overlap at least `xlabel_merge_small` of the smaller's
-    # points and `xlabel_merge_big` of the larger's, of comparable size, never
-    # observed in one keyframe (two detections in one image are two
-    # objects). Offline on I6r1_s5 with fused clouds such pairs were one
-    # object 85% of the time (AABB overlap: 60%). 0 = off.
-    xlabel_merge_every: int = 0
-    xlabel_merge_small: float = 0.7
-    xlabel_merge_big: float = 0.3
-
-    # M3 refine. "2d" = WassersteinRefiner as measured. "joint" = 2D residuals
-    # plus point-to-surface distances from the buffer, weighted `depth_weight`
-    # px per metre and balanced by residual count. "points" = refit from the
-    # buffer directly, then nothing else.
+    # M3 refine. "2d" = WassersteinRefiner as measured. "points" = refit from
+    # the buffer directly, then nothing else.
     refine_mode: str = "2d"
-    depth_weight: float = 200.0
-    depth_max_pts: int = 300
     # Centre-move reject for refines that see depth; < 0 = refine_max_center_move_m.
     depth_max_center_move_m: float = -1.0
     # Buffer views a "points" refit needs; fewer falls back to the 2D refine,
     # whose ellipsoids scored IoU 0.006-0.060 on the dev first episodes (S78).
     refit_min_views: int = 2
-    # Accept a points refit whatever its centre move when the CURRENT
-    # ellipsoid holds less than this share of its own buffered points: it no
-    # longer describes its own data. 0 = off (the move limit always applies).
-    # The move limit kept 43 dev objects at their initial ellipsoid (IoU 0.045)
-    # while 2+ views of points said otherwise (S78).
-    refit_override_overlap: float = 0.0
-    # A points refit the move limit refuses still becomes the track's
-    # REPORTED geometry; association keeps projecting the last ellipsoid the
-    # limit accepted (ObjectTrack.assoc_ellipsoid), so what a detection joins
-    # is unchanged. Every relaxation of the limit cost purity, and that cost
-    # came through association (S78).
-    decouple_geometry: bool = False
 
     # M4 association.
     normalize_labels: bool = False
@@ -256,7 +211,7 @@ class EllipsoidConfig:
     # `assoc_3d_inflate`, or in the track's buffer voxels). 0 = off.
     assoc_3d_overlap: float = 0.0
     assoc_3d_inflate: float = 1.25
-    # What "overlap" means for 3D association and the finalise merge.
+    # What "overlap" means for 3D association.
     # "ellipsoid": inside the inflated ellipsoid OR within a voxel of the
     # buffer. "voxel": within a voxel of the buffer only -- a wrong, oversized
     # ellipsoid then cannot swallow its same-label neighbours (dev round 1:
@@ -264,52 +219,18 @@ class EllipsoidConfig:
     overlap_mode: str = "ellipsoid"
     # Voxels of slack around the buffer when counting a point as overlapping.
     overlap_dilate: int = 1
-    # Leave a detection unmatched when its points overlap two or more
-    # same-label tracks: adjacent same-label objects (a row of cabinets, the
-    # pillows on a bed) are where 3D association took the wrong one.
-    assoc_3d_unique: bool = False
     # Same-frame, same-label detections whose points overlap this much are
     # one object split in two masks: merged before association. 0 = off.
     merge_split_overlap: float = 0.0
-    # Veto a projection match when less than this share of the detection's
-    # cleaned points lies in the track's ellipsoid (inflated by
-    # `assoc_3d_inflate`) or near its buffer. 0 = off. With room-aligned,
-    # visible-depth ellipsoids (S78 round 4) adjacent same-label chairs
-    # started trading observations through the 1%-bbox-overlap gate.
-    assoc_2d_min_overlap: float = 0.0
-    # Reassign instead of vetoing: a projection match keeping under this share
-    # of the detection's points goes to the unmatched same-label track holding
-    # at least `assoc_3d_overlap` of them, if there is one. 0 = off.
+    # Reassign a projection match keeping under this share of the detection's
+    # points to the unmatched same-label track holding at least
+    # `assoc_3d_overlap` of them, if there is one; never unmatch (a veto made
+    # seven times as many tracks, S78). 0 = off.
     assoc_2d_reassign: float = 0.0
 
-    # M5 finalise: once the camera is `finalize_dist_m` away and the track has
-    # gone unobserved for `finalize_unseen_kf` keyframes, refit it from its
-    # buffer, merge same-label tracks that hold `merge_overlap` of each
-    # other's points, and compress the buffer to `summary_voxels`.
-    finalize: bool = False
-    finalize_dist_m: float = 3.0
-    finalize_unseen_kf: int = 5
-    merge_overlap: float = 0.3
-    # Require `merge_overlap` BOTH ways (min of the one-way overlaps) instead
-    # of either way: "either" lets a track whose buffer once took a
-    # neighbour's points absorb that neighbour, and the merged buffer the
-    # next one (dev round 2: purity 0.92 -> 0.68 without compression).
-    merge_symmetric: bool = False
+    # Voxels a buffer keeps when a snapshot is written (map_store compresses
+    # a copy of it to this many).
     summary_voxels: int = 256
-
-    # Save-time consolidation (ObjectLayer.consolidate, run by pass 1 just
-    # before the snapshot is written): a same-label track with at most
-    # `consolidate_max_obs` observations is folded into the nearest same-label
-    # track with `consolidate_ratio` times as many whose world AABB is within
-    # `consolidate_gap_m` of its own, unless the two were ever observed in the
-    # same keyframe (two masks at once are two objects). The kept track's
-    # ellipsoid is not refit. 0 = off.
-    # Measured on I6r1 (AB_RESULTS S79), not adopted: max_obs 2 / 5 cut the
-    # pass-1 snapshot's extra tracks per object by 8.5% / 14%, but pass 2's
-    # by only 1.3% / 2.9%, with IoU lower (p = 3e-6 at 5) and purity -0.6 pt.
-    consolidate_max_obs: int = 0
-    consolidate_gap_m: float = 0.2
-    consolidate_ratio: float = 3.0
 
 
 @dataclass

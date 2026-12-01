@@ -1,5 +1,5 @@
 """scene_graph.ellipsoid: depth-point initialisation, buffer refit, 3D
-association and the finalise merge, on a ray-cast scene with known boxes."""
+association and the fused box it reports, on a ray-cast scene with known boxes."""
 from __future__ import annotations
 
 import numpy as np
@@ -137,7 +137,7 @@ def test_default_group_changes_nothing():
     """`_geo` off: the layer is the layer as measured."""
     a = _orbit_tracks(OSGConfig(), CABINET)
     cfg = OSGConfig()
-    cfg.scene_graph.ellipsoid.depth_weight = 999.0     # a knob nothing reads while mode is 2d
+    cfg.scene_graph.ellipsoid.voxel_m = 0.5             # a knob nothing reads while the buffer is off
     b = _orbit_tracks(cfg, CABINET)
     assert not b._geo
     for ta, tb in zip(a._tracks.values(), b._tracks.values()):
@@ -180,31 +180,14 @@ def test_voxel_overlap_ignores_an_oversized_ellipsoid():
     assert point_overlap(t, own, 1.25, mode="voxel") > 0.95
 
 
-def test_assoc_3d_unique_leaves_an_ambiguous_detection_unmatched():
-    from osg.objects.association import ObjectTrack
-    from osg.objects.merge import associate_3d
-
-    rng = np.random.default_rng(1)
-    tracks = []
-    for k, x0 in enumerate((0.0, 0.5)):
-        buf = VoxelBuffer(0.03)
-        buf.add(rng.uniform([x0, 0.0, 0.0], [x0 + 0.5, 0.5, 0.5], size=(2000, 3)))
-        tracks.append(ObjectTrack(id=k, label="cabinet", buffer=buf,
-                                  ellipsoid=Ellipsoid(np.array([x0 + 0.25, 0.25, 0.25]), np.ones(3) * 0.25, np.eye(3))))
-    straddle = rng.uniform([0.3, 0.0, 0.0], [0.7, 0.5, 0.5], size=(400, 3))
-    args = ([(0, "cabinet", straddle)], tracks, set(), 0.3, 1.25, False, "voxel")
-    assert associate_3d(*args) != {}
-    assert associate_3d(*args, unique=True) == {}
-
-
-def test_refit_override_replaces_an_ellipsoid_that_misses_its_own_points():
-    """A track whose ellipsoid sits 1 m from its buffered surface: the move
-    limit refuses the refit, the override accepts it."""
+def test_the_move_limit_refuses_a_points_refit_that_jumps():
+    """A track whose ellipsoid sits 1 m from its buffered surface: the centre
+    move limit refuses the refit; with the limit off it is taken."""
     from osg.objects.association import ObjectTrack
 
-    def refit(override):
+    def refit(move):
         layer = build_object_layer(_cfg(init="points", buffer=True, refine_mode="points",
-                                        refit_override_overlap=override))
+                                        depth_max_center_move_m=move))
         buf = VoxelBuffer(0.03)
         rng = np.random.default_rng(2)
         for _ in range(2):
@@ -213,8 +196,8 @@ def test_refit_override_replaces_an_ellipsoid_that_misses_its_own_points():
         t = ObjectTrack(id=0, label="cabinet", buffer=buf,
                         ellipsoid=Ellipsoid(np.array([0.0, 0.4, -1.0]), np.array([0.25, 0.4, 0.25]), np.eye(3)))
         return layer._refine_geo(t)
-    assert refit(0.0) is None
-    ell = refit(0.5)
+    assert refit(-1.0) is None                      # -1: the 2D refine's 0.5 m limit
+    ell = refit(0.0)                                # 0: no limit
     assert ell is not None and np.linalg.norm(ell.center - np.array([0.0, 0.4, 0.0])) < 0.1
 
 
@@ -247,41 +230,6 @@ def test_snap_yaw_picks_the_nearest_of_four():
     assert math.degrees(math.atan2(v[2], v[0])) == pytest.approx(100.0)
 
 
-def test_decoupled_geometry_moves_while_association_stays_put():
-    """With a centre-move limit too tight for any refit, the coupled layer
-    keeps every refit out; the decoupled one reports them as geometry and
-    still associates exactly as the coupled one does."""
-    def run(decouple):
-        cfg = _cfg(init="points", buffer=True, refine_mode="points", depth_max_center_move_m=0.001,
-                   decouple_geometry=decouple)
-        return _orbit_tracks(cfg, CABINET)
-    a, b = run(False), run(True)
-    assert [len(t.observations) for t in a._tracks.values()] == [len(t.observations) for t in b._tracks.values()]
-    moved = [t for t in b._tracks.values() if t.assoc_ellipsoid is not None]
-    assert moved and b.funnel.get("geometry_decoupled", 0) > 0
-    ta, tb = a._tracks[moved[0].id], moved[0]
-    assert not np.allclose(ta.ellipsoid.center, tb.ellipsoid.center)
-    assert np.allclose(ta.ellipsoid.center, tb.assoc_ellipsoid.center)
-
-
-def test_assoc_2d_veto_drops_a_match_whose_points_are_elsewhere():
-    from types import SimpleNamespace
-
-    from osg.objects.association import ObjectTrack
-
-    layer = build_object_layer(_cfg(init="points", buffer=True, assoc_2d_min_overlap=0.3))
-    buf = VoxelBuffer(0.03)
-    rng = np.random.default_rng(3)
-    buf.add(rng.uniform([-0.25, 0.0, -0.25], [0.25, 0.9, 0.25], size=(1500, 3)))
-    layer._tracks[0] = ObjectTrack(id=0, label="chair", buffer=buf,
-                                   ellipsoid=Ellipsoid(np.array([0.0, 0.45, 0.0]), np.array([0.25, 0.45, 0.25]), np.eye(3)))
-    here = SimpleNamespace(world=rng.uniform([-0.2, 0.1, -0.2], [0.2, 0.8, 0.2], size=(300, 3)))
-    next_chair = SimpleNamespace(world=here.world + np.array([0.9, 0.0, 0.0]))
-    dets = [SimpleNamespace(source="detector")] * 2
-    out = layer._veto_2d([(0, 0), (1, 0)], dets, {0: here, 1: next_chair}, lambda d: False)
-    assert out == [(0, 0), (1, None)]
-
-
 def test_assoc_2d_reassign_hands_the_detection_to_the_neighbour_that_holds_it():
     from types import SimpleNamespace
 
@@ -306,59 +254,6 @@ def test_assoc_2d_reassign_hands_the_detection_to_the_neighbour_that_holds_it():
     assert out[1] == (1, 0)          # nobody does: the match stands, no new track
 
 
-# ------------------------------------------------- save-time consolidation
-
-
-def _obs_track(tid, label, x0, frames, half=(0.25, 0.45, 0.25)):
-    from osg.objects.association import ObjectTrack, Observation
-
-    t = ObjectTrack(id=tid, label=label,
-                    ellipsoid=Ellipsoid(np.array([x0, 0.45, 0.0]), np.array(half), np.eye(3)))
-    t.observations = [Observation(frame_id=int(f), mu=np.zeros(2), cov=np.eye(2), K=np.eye(3),
-                                  T_cw=np.eye(4), mean_depth=1.0) for f in frames]
-    return t
-
-
-def test_consolidate_folds_a_small_fragment_into_its_object():
-    from osg.objects.merge import consolidate_minor
-
-    big = _obs_track(0, "bed", 0.0, range(10))
-    frag = _obs_track(1, "bed", 0.55, [20])            # AABBs 0.05 m apart
-    far = _obs_track(2, "bed", 3.0, [21])               # another bed's fragment
-    other = _obs_track(3, "chair", 0.5, [22])          # wrong label
-    assert consolidate_minor([big, frag, far, other], 2, 0.2, 3.0, False) == [(1, 0)]
-
-
-def test_consolidate_keeps_a_fragment_seen_in_the_same_keyframe():
-    # Two masks of one label in one frame are two objects (adjacent cabinets).
-    from osg.objects.merge import consolidate_minor
-
-    big = _obs_track(0, "cabinet", 0.0, range(10))
-    beside = _obs_track(1, "cabinet", 0.5, [3])
-    assert consolidate_minor([big, beside], 2, 0.2, 3.0, False) == []
-
-
-def test_consolidate_needs_a_clearly_bigger_track():
-    from osg.objects.merge import consolidate_minor
-
-    a = _obs_track(0, "bed", 0.0, range(4))
-    b = _obs_track(1, "bed", 0.5, [10, 11])
-    assert consolidate_minor([a, b], 2, 0.2, 3.0, False) == []      # 4 < 3 * 2
-    assert consolidate_minor([a, b], 2, 0.2, 2.0, False) == [(1, 0)]
-
-
-def test_layer_consolidate_merges_and_is_off_by_default():
-    layer = build_object_layer(OSGConfig())
-    layer._tracks = {0: _obs_track(0, "bed", 0.0, range(10)), 1: _obs_track(1, "bed", 0.5, [20])}
-    assert layer.consolidate() == 0 and set(layer._tracks) == {0, 1}
-
-    layer = build_object_layer(_cfg(consolidate_max_obs=2))
-    layer._tracks = {0: _obs_track(0, "bed", 0.0, range(10)), 1: _obs_track(1, "bed", 0.5, [20])}
-    assert layer.consolidate() == 1
-    assert set(layer._tracks) == {0} and len(layer._tracks[0].observations) == 11
-    assert layer.get(1) is layer._tracks[0]       # a held id answers as its keeper
-
-
 def test_buffer_merge_across_voxel_sizes_keeps_points_where_they_are():
     # A snapshot's compressed summary (coarse voxels) absorbing a fresh 3 cm
     # buffer: the fresh keys must not be read as coarse indices.
@@ -375,44 +270,44 @@ def test_buffer_merge_across_voxel_sizes_keeps_points_where_they_are():
     assert np.min(np.linalg.norm(pts - near.mean(axis=0), axis=1)) < 0.02
 
 
-# ------------------------------------------- fused geometry and cross-label (S81)
+# ---------------------------------------------- fused geometry, reported (S81, S82)
 
 
-def test_fused_geometry_without_erosion_takes_in_the_floor_a_mask_bleeds_onto():
+def test_fused_box_without_erosion_takes_in_the_floor_a_mask_bleeds_onto():
     # The box stands on the floor and its masks bleed 3 px: the bled floor points
     # touch the box's own, so no DBSCAN radius separates them.
-    layer = _orbit_tracks(_cfg(init="points", buffer=True, fuse=True, overlap_mode="voxel",
+    layer = _orbit_tracks(_cfg(init="points", buffer=True, fuse_report=True, overlap_mode="voxel",
                                assoc_3d_overlap=0.3, fuse_erode_px=0), CABINET)
     (t,) = layer._tracks.values()
-    assert t.ellipsoid.axes[0] > CABINET.half[0] + 0.2
+    assert t.extent.axes[0] > CABINET.half[0] + 0.2
 
 
-def test_fused_geometry_is_the_box_seen_over_an_orbit():
-    layer = _orbit_tracks(_cfg(init="points", buffer=True, fuse=True, overlap_mode="voxel",
+def test_fused_box_is_the_box_seen_over_an_orbit():
+    layer = _orbit_tracks(_cfg(init="points", buffer=True, fuse_report=True, overlap_mode="voxel",
                                assoc_3d_overlap=0.3, fuse_erode_px=3), CABINET)
     tracks = list(layer._tracks.values())
     assert len(tracks) == 1
-    e = tracks[0].ellipsoid
+    e = tracks[0].extent
     assert np.array_equal(e.R, np.eye(3))
     assert np.linalg.norm(e.center[:2] - CABINET.center[:2]) < 0.05
     # x and y are seen whole; depth only from the front and the two sides.
     assert np.all(np.abs(e.axes[:2] - CABINET.half[:2]) < 0.06)
     assert 0.5 * CABINET.half[2] < e.axes[2] < CABINET.half[2] + 0.05
-    assert layer.funnel["fuse_refits"] >= 1
+    assert layer.funnel["report_refits"] >= 1
 
 
 def test_fused_buffer_rekeys_a_coarse_snapshot_summary():
     from osg.objects.association import ObjectTrack
 
-    layer = build_object_layer(_cfg(init="points", buffer=True, fuse=True))
+    layer = build_object_layer(_cfg(init="points", buffer=True, fuse_report=True))
     coarse = VoxelBuffer(0.2)
     coarse.add(np.array([[0.1, 0.5, 0.1], [0.3, 0.5, 0.1]]))
-    t = ObjectTrack(id=0, label="cabinet", buffer=coarse,
+    t = ObjectTrack(id=0, label="cabinet", fuse_buffer=coarse,
                     ellipsoid=Ellipsoid(CABINET.center.copy(), CABINET.half.copy(), np.eye(3)))
     frame, det = _view(CABINET, [0.0, 1.35, 2.6])
     layer._buffer_view(t, det, frame, None)
-    assert t.buffer.voxel_m == pytest.approx(0.025)
-    assert t.buffer.contains(np.array([[0.1, 0.5, 0.1], [0.3, 0.5, 0.1]]), dilate=0).all()
+    assert t.fuse_buffer.voxel_m == pytest.approx(0.025)
+    assert t.fuse_buffer.contains(np.array([[0.1, 0.5, 0.1], [0.3, 0.5, 0.1]]), dilate=0).all()
 
 
 def _box_track(tid, label, lo, hi, frames=(), n=3000, seed=0):
@@ -427,38 +322,6 @@ def _box_track(tid, label, lo, hi, frames=(), n=3000, seed=0):
     t.observations = [Observation(frame_id=int(f), mu=np.zeros(2), cov=np.eye(2), K=np.eye(3),
                                   T_cw=np.eye(4), mean_depth=1.0) for f in frames]
     return t
-
-
-def test_xlabel_association_takes_a_renamed_view_not_an_object_lying_on_it():
-    from types import SimpleNamespace
-
-    layer = build_object_layer(_cfg(init="points", buffer=True, overlap_mode="voxel",
-                                    xlabel_overlap=0.7))
-    cab = _box_track(0, "cabinet", [-0.5, 0.0, -0.25], [0.5, 1.0, 0.25])
-    layer._tracks[0] = cab
-    rng = np.random.default_rng(1)
-    shelf = SimpleNamespace(world=rng.uniform([-0.45, 0.05, -0.2], [0.45, 0.95, 0.2], size=(400, 3)))
-    toy = SimpleNamespace(world=rng.uniform([-0.1, 0.8, -0.1], [0.1, 0.95, 0.1], size=(200, 3)))
-    dets = [SimpleNamespace(label="shelf", source="detector"),
-            SimpleNamespace(label="toy airplane", source="detector")]
-    out = layer._associate_xlabel([(0, None), (1, None)], dets, {0: shelf, 1: toy}, [cab],
-                                  lambda d: False)
-    assert out == [(0, 0), (1, None)]
-    off = build_object_layer(_cfg(init="points", buffer=True, overlap_mode="voxel"))
-    assert float(off.ecfg.xlabel_overlap) == 0.0      # off by default
-
-
-def test_xlabel_merge_folds_one_object_under_two_names_only():
-    from osg.objects.merge import xlabel_merge_pairs
-
-    cab = _box_track(0, "cabinet", [-0.5, 0.0, -0.25], [0.5, 1.0, 0.25], frames=range(10), seed=1)
-    shelf = _box_track(1, "shelf", [-0.45, 0.0, -0.25], [0.5, 1.0, 0.25], frames=[20, 21], seed=2)
-    twin = _box_track(2, "dresser", [-0.5, 0.0, -0.25], [0.5, 1.0, 0.25], frames=[3], seed=3)
-    toy = _box_track(3, "toy airplane", [-0.1, 0.8, -0.1], [0.1, 1.0, 0.1], frames=[30], seed=4)
-    far = _box_track(4, "shelf", [3.0, 0.0, -0.25], [4.0, 1.0, 0.25], frames=[40], seed=5)
-    # shelf: same space, never seen with the cabinet -> folded. dresser: seen in the
-    # cabinet's keyframe 3, so two objects. toy: too small to be the same object.
-    assert xlabel_merge_pairs([cab, shelf, twin, toy, far], 0.7, 0.3, 0.5) == [(1, 0)]
 
 
 def test_fuse_report_keeps_the_ellipsoid_and_reports_the_fused_box():
@@ -477,30 +340,13 @@ def test_fuse_report_keeps_the_ellipsoid_and_reports_the_fused_box():
     e = b.extent
     assert np.linalg.norm(e.center[:2] - CABINET.center[:2]) < 0.05
     assert np.all(np.abs(e.axes[:2] - CABINET.half[:2]) < 0.06)
-    assert on.funnel["report_refits"] >= 1 and "fuse_refits" not in on.funnel
+    assert on.funnel["report_refits"] >= 1
 
     rec = _track_record(b)
     assert "extent" not in _track_record(a) and "fuse_vox" not in _track_record(a)
     back = _track_from_record(rec)
     assert np.allclose(back.extent.center, e.center) and np.allclose(back.extent.axes, e.axes)
     assert back.fuse_buffer is not None and len(back.fuse_buffer) > 0
-
-
-def test_fuse_report_merge_refits_the_reported_box_from_both_buffers():
-    layer = build_object_layer(_cfg(init="points", buffer=True, fuse_report=True))
-    keep = _box_track(0, "cabinet", [0, 0, 0], [0.4, 0.8, 0.4], frames=range(5))
-    drop = _box_track(1, "cabinet", [0.4, 0, 0], [0.8, 0.8, 0.4], frames=range(5, 7), seed=1)
-    import copy
-
-    from osg.objects.merge import merge_into
-
-    keep.fuse_buffer, drop.fuse_buffer = copy.deepcopy(keep.buffer), copy.deepcopy(drop.buffer)
-
-    merge_into(keep, drop)
-    layer._merged_report(keep)
-    assert keep.extent is not None
-    assert keep.extent.center[0] == pytest.approx(0.4, abs=0.03)
-    assert keep.extent.axes[0] == pytest.approx(0.4, abs=0.04)
 
 
 def test_fuse_report_reports_the_cluster_association_placed_not_the_biggest():

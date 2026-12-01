@@ -144,7 +144,7 @@ def voxel_centroids(pts: np.ndarray, voxel_m: float) -> np.ndarray:
 
 
 def fused_points(det, frame, ecfg) -> Optional[np.ndarray]:
-    """One view's contribution to a fused buffer (`scene_graph.ellipsoid.fuse`):
+    """One view's contribution to a fused buffer (`scene_graph.ellipsoid.fuse_report`):
     every mask pixel with a real depth (after `fuse_erode_px` of erosion; no
     depth band), the raw points ConceptGraphs fuses -- at most `fuse_max_pixels` of them
     (evenly strided), voxelised, then their largest DBSCAN cluster, which is
@@ -174,7 +174,7 @@ def view_ok(det, frame, pts: Optional[CleanPoints], ecfg) -> bool:
     if pts is None:
         return False
     h, w = frame.depth.shape
-    if not bool(getattr(ecfg, "buffer_truncated", False)) and truncated(det, w, h, int(ecfg.border_px)):
+    if truncated(det, w, h, int(ecfg.border_px)):
         return False
     lo, hi = (float(v) for v in ecfg.view_range_m)
     return lo <= pts.median_depth <= hi and pts.valid_frac >= float(ecfg.min_valid_frac)

@@ -87,13 +87,6 @@ def _f(values) -> List[float]:
 
 def _track_record(track: ObjectTrack) -> Dict[str, Any]:
     rec = _track_record_base(track)
-    a = getattr(track, "assoc_ellipsoid", None)
-    if a is not None:
-        # scene_graph.ellipsoid.decouple_geometry: what association projects,
-        # kept apart from the reported geometry. Absent when they agree.
-        rec["assoc_ellipsoid"] = {"center": [float(v) for v in a.center],
-                                  "axes": [float(v) for v in a.axes],
-                                  "R": [float(v) for v in np.asarray(a.R).reshape(-1)]}
     buf = getattr(track, "buffer", None)
     if buf is not None:
         # scene_graph.ellipsoid.buffer: the object's depth points, compressed,
@@ -220,11 +213,6 @@ def _track_from_record(rec: Dict[str, Any]) -> ObjectTrack:
         )
         for o in rec.get("observations", [])
     ]
-    if rec.get("assoc_ellipsoid") is not None:
-        a = rec["assoc_ellipsoid"]
-        track.assoc_ellipsoid = Ellipsoid(center=np.asarray(a["center"], float),
-                                          axes=np.asarray(a["axes"], float),
-                                          R=np.asarray(a["R"], float).reshape(3, 3))
     if rec.get("points_vox") is not None:
         from ..objects.point_buffer import VoxelBuffer
 

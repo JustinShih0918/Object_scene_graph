@@ -27,7 +27,6 @@ def _geometry_active(ecfg) -> bool:
         ecfg.init != "moments" or ecfg.reinit_truncated or ecfg.buffer
         or ecfg.refine_mode != "2d" or ecfg.normalize_labels
         or float(ecfg.assoc_3d_overlap) > 0.0 or float(ecfg.merge_split_overlap) > 0.0
-        or ecfg.finalize
     )
 
 
@@ -253,14 +252,10 @@ class ObjectLayer:
                 (prop_idx[i], tid)
                 for i, tid in self._associator.associate([dets[i] for i in prop_idx], frame, prop_floor)
             ]
-        if self._geo and float(getattr(self.ecfg, "assoc_2d_min_overlap", 0.0)) > 0.0:
-            matches = self._veto_2d(matches, dets, pts_of, is_prop)
         if self._geo and float(getattr(self.ecfg, "assoc_2d_reassign", 0.0)) > 0.0:
             matches = self._reassign_2d(matches, dets, pts_of, same_floor, is_prop)
         if self._geo and float(self.ecfg.assoc_3d_overlap) > 0.0:
             matches = self._associate_3d(matches, dets, pts_of, same_floor, is_prop)
-        if self._geo and float(self.ecfg.xlabel_overlap) > 0.0:
-            matches = self._associate_xlabel(matches, dets, pts_of, same_floor, is_prop)
         K = frame.intrinsics.K()
         T_cw = frame.T_cw
         cam_xy = frame.camera_position[list(PLANE)]
@@ -308,14 +303,13 @@ class ObjectLayer:
                 if not self._marginal(det, frame):
                     track.out_of_range = False
                 if self._geo and self.ecfg.reinit_truncated and track.geom_provisional \
-                        and not self.ecfg.fuse and not self._truncated(det, frame):
+                        and not self._truncated(det, frame):
                     ell = (Ellipsoid.init_from_points(pts_of.get(det_idx), frame, self.ecfg, yaw=self._yaw_ref())
                            if self.ecfg.init == "points" else None)
                     if ell is None:
                         ell = Ellipsoid.init_from_detection(det, frame, rng=self._rng)
                     if ell is not None:
                         track.ellipsoid = ell
-                        track.assoc_ellipsoid = None
                         track.geom_provisional = False
                         relink_needed = True
             track.observations.append(obs)
@@ -354,9 +348,6 @@ class ObjectLayer:
             due = (
                 track.n_obs >= self.min_obs_for_refine
                 and track.n_obs - track.refined_at_obs >= self.refine_every
-                # `fuse`: the buffer is the geometry; the refine only runs for a
-                # track whose views never gave it depth points.
-                and not (self._geo and self.ecfg.fuse and track.buffer is not None and len(track.buffer) >= 8)
             )
             if due:
                 refined = (self._refine_geo(track) if self._geo and self.ecfg.refine_mode != "2d"
@@ -366,11 +357,6 @@ class ObjectLayer:
                     relink_needed = True
                 track.refined_at_obs = track.n_obs
 
-        if self._geo and self.ecfg.finalize:
-            relink_needed |= self._finalize_far(frame, floor_key)
-        if self._geo and int(self.ecfg.xlabel_merge_every) > 0 \
-                and self._kf_index % int(self.ecfg.xlabel_merge_every) == 0:
-            relink_needed |= self._xlabel_merge()
 
         if relink_needed:
             # Proposal-only tracks are never linked: a link would fold a
@@ -766,34 +752,12 @@ class ObjectLayer:
         kept = sorted(alive)
         return [dets[i] for i in kept], {n: pts_of[i] for n, i in enumerate(kept)}
 
-    def _veto_2d(self, matches, dets, pts_of, is_prop):
-        """Undo a projection match whose detection's depth points are not where
-        the track is: inside its ellipsoid inflated by `assoc_3d_inflate`, or
-        within a voxel of its buffer. The projection gate admits any bbox
-        overlap above 1%, so a neighbour of the same label can be taken for
-        the object; the vetoed detection goes on to 3D association or a new
-        track. A detection with no clean points keeps its match."""
-        from .merge import point_overlap
-
-        thr = float(self.ecfg.assoc_2d_min_overlap)
-        out = []
-        for i, tid in matches:
-            pts = pts_of.get(i)
-            if tid is not None and pts is not None and not is_prop(dets[i]):
-                track = self._tracks.get(tid)
-                if track is not None and point_overlap(
-                        track, pts.world, float(self.ecfg.assoc_3d_inflate)) < thr:
-                    self.funnel["assoc_2d_vetoed"] = self.funnel.get("assoc_2d_vetoed", 0) + 1
-                    tid = None
-            out.append((i, tid))
-        return out
-
     def _reassign_2d(self, matches, dets, pts_of, same_floor, is_prop):
         """Move a projection match to the same-label track that actually holds
         the detection's points: when under `assoc_2d_reassign` of them are at
         the matched track and at least `assoc_3d_overlap` are at another one
         not matched this frame. Never unmatches, so it cannot create tracks
-        (the veto of `assoc_2d_min_overlap` created seven times as many, S78)."""
+        (a veto of such matches created seven times as many, S78)."""
         from .merge import point_overlap, same_label
 
         low = float(self.ecfg.assoc_2d_reassign)
@@ -836,50 +800,16 @@ class ObjectLayer:
         found = associate_3d(unmatched, same_floor, taken,
                              float(self.ecfg.assoc_3d_overlap), float(self.ecfg.assoc_3d_inflate),
                              bool(self.ecfg.normalize_labels), str(self.ecfg.overlap_mode),
-                             int(self.ecfg.overlap_dilate), bool(self.ecfg.assoc_3d_unique))
+                             int(self.ecfg.overlap_dilate))
         self.funnel["assoc_3d"] = self.funnel.get("assoc_3d", 0) + len(found)
         return [(i, found.get(i, tid) if tid is None else tid) for i, tid in matches]
-
-    def _associate_xlabel(self, matches, dets, pts_of, same_floor, is_prop):
-        from .merge import associate_xlabel
-
-        taken = {tid for _i, tid in matches if tid is not None}
-        unmatched = [(i, dets[i].label, None if pts_of.get(i) is None else pts_of[i].world)
-                     for i, tid in matches if tid is None and not is_prop(dets[i])]
-        found = associate_xlabel(unmatched, same_floor, taken, float(self.ecfg.xlabel_overlap),
-                                 float(self.ecfg.xlabel_size_ratio), bool(self.ecfg.normalize_labels),
-                                 int(self.ecfg.overlap_dilate))
-        self.funnel["assoc_xlabel"] = self.funnel.get("assoc_xlabel", 0) + len(found)
-        return [(i, found.get(i, tid) if tid is None else tid) for i, tid in matches]
-
-    def _xlabel_merge(self) -> bool:
-        """Fold same-floor track pairs of any label that hold each other's
-        points (merge.xlabel_merge_pairs). Returns whether any were folded."""
-        from .merge import merge_into, xlabel_merge_pairs
-
-        pairs = xlabel_merge_pairs(list(self._tracks.values()), float(self.ecfg.xlabel_merge_small),
-                                   float(self.ecfg.xlabel_merge_big), float(self.ecfg.xlabel_size_ratio),
-                                   int(self.ecfg.overlap_dilate))
-        for drop_id, keep_id in pairs:
-            keep, drop = self._tracks[keep_id], self._tracks.pop(drop_id)
-            merge_into(keep, drop)
-            self._merged_into[drop_id] = keep_id
-            if self.ecfg.fuse:
-                self._fuse_refit(keep, force=True)
-            self._merged_report(keep)
-        if pairs:
-            self.funnel["xlabel_merged"] = self.funnel.get("xlabel_merged", 0) + len(pairs)
-        return bool(pairs)
 
     def _buffer_view(self, track, det, frame, pts) -> bool:
         """Add this view to the track's buffer. Returns whether the track's
         geometry changed (only a fused buffer refits here)."""
         from .point_buffer import VoxelBuffer, view_ok
 
-        if self.ecfg.buffer and self.ecfg.fuse:
-            return self._add_fused(track, det, frame, "buffer") and self._fuse_refit(track)
-        if self.ecfg.fuse_report and not self.ecfg.fuse \
-                and self._add_fused(track, det, frame, "fuse_buffer"):
+        if self.ecfg.fuse_report and self._add_fused(track, det, frame, "fuse_buffer"):
             self._report_refit(track)   # the ellipsoid is untouched: nothing to relink
         if not self.ecfg.buffer or not view_ok(det, frame, pts, self.ecfg):
             return False
@@ -958,42 +888,21 @@ class ObjectLayer:
                 track.extent = box
                 self.funnel["report_refits"] = self.funnel.get("report_refits", 0) + 1
 
-    def _merged_report(self, keep) -> None:
-        """After `merge_into` folded another track's fused buffer into
-        `keep`'s, refit the reported box from the union."""
-        if self.ecfg.fuse_report and not self.ecfg.fuse and keep.fuse_buffer is not None:
-            self._report_refit(keep, force=True)
-
     def extent_of(self, track: ObjectTrack) -> Ellipsoid:
         """The geometry the map reports for this track: the fused box under
         `fuse_report` once it has one, else the ellipsoid itself."""
         return reported_geometry(track)
-
-    def _fuse_refit(self, track, force: bool = False) -> bool:
-        """`fuse`: the track's geometry is the fused box (`_fused_box`),
-        refit when due (`_refit_due`)."""
-        if not self._refit_due(track, track.buffer, force):
-            return False
-        track.ellipsoid = self._fused_box(track.buffer)
-        track.assoc_ellipsoid = None
-        track.geom_provisional = False
-        self.funnel["fuse_refits"] = self.funnel.get("fuse_refits", 0) + 1
-        return True
 
     def _yaw_ref(self) -> Optional[float]:
         """The yaw a points fit snaps its axes to, or None to keep its own."""
         mode = str(getattr(self.ecfg, "yaw_mode", "fit"))
         if mode == "fit":
             return None
-        if mode == "world":
-            return 0.0
         if mode == "manhattan":
             return None if self._manhattan is None else self._manhattan.yaw
         raise ValueError(f"scene_graph.ellipsoid.yaw_mode: unknown {mode!r}")
 
     def _refine_geo(self, track) -> Optional[Ellipsoid]:
-        from .optimization import refine_with_points
-
         buf = track.buffer
         if buf is None or len(buf) < 8:
             return self._refiner.refine(track)
@@ -1006,114 +915,11 @@ class ObjectLayer:
             pts = buf.points()
             ell = Ellipsoid.fit_points(pts, np.asarray(getattr(buf, "view_dirs", [])), self.ecfg,
                                        yaw=self._yaw_ref())
-            if ell is not None and bool(getattr(self.ecfg, "decouple_geometry", False)):
-                # The limit gates what association sees, not the geometry.
-                gated = track.ellipsoid if track.assoc_ellipsoid is None else track.assoc_ellipsoid
-                if move > 0.0 and float(np.linalg.norm(ell.center - gated.center)) > move:
-                    track.assoc_ellipsoid = gated
-                    self.funnel["geometry_decoupled"] = self.funnel.get("geometry_decoupled", 0) + 1
-                else:
-                    track.assoc_ellipsoid = None
-                return ell
             if ell is not None and move > 0.0 and float(
                     np.linalg.norm(ell.center - track.ellipsoid.center)) > move:
-                override = float(getattr(self.ecfg, "refit_override_overlap", 0.0))
-                if override <= 0.0:
-                    return None
-                # The ellipsoid alone: `merge.point_overlap` also counts the
-                # track's own buffer voxels, which these points always are.
-                e = track.ellipsoid
-                inside = np.linalg.norm(((pts - e.center) @ e.R) / e.axes, axis=1) <= 1.0
-                if float(inside.mean()) >= override:
-                    return None
-                self.funnel["refit_override"] = self.funnel.get("refit_override", 0) + 1
+                return None
             return ell
-        if self.ecfg.refine_mode == "joint":
-            pts = buf.points()
-            k = int(self.ecfg.depth_max_pts)
-            if len(pts) > k:
-                pts = pts[np.linspace(0, len(pts) - 1, k).astype(int)]
-            return refine_with_points(track, pts, float(self.ecfg.depth_weight), move)
         raise ValueError(f"scene_graph.ellipsoid.refine_mode: unknown {self.ecfg.refine_mode!r}")
-
-    def _finalize_far(self, frame: FrameData, floor_key: int) -> bool:
-        """Tracks the agent has walked away from: refit from the buffer, fold
-        in any same-label track that fills the same space, compress."""
-        from .merge import choose_keeper, mutual_overlap, same_label
-
-        cam = frame.camera_position
-        changed = False
-        for track in list(self._tracks.values()):
-            if track.id not in self._tracks or track.proposal_only or track.buffer is None:
-                continue
-            if int(track.floor_key) != int(floor_key):
-                continue
-            if track.buffer.n_views <= track.finalized_views:
-                continue
-            if self._kf_index - track.last_kf < int(self.ecfg.finalize_unseen_kf):
-                continue
-            if float(np.linalg.norm(track.ellipsoid.center - cam)) < float(self.ecfg.finalize_dist_m):
-                continue
-            ell = Ellipsoid.fit_points(track.buffer.points(),
-                                       np.asarray(getattr(track.buffer, "view_dirs", [])), self.ecfg,
-                                       yaw=self._yaw_ref())
-            if ell is not None:
-                track.ellipsoid = ell
-            for other in list(self._tracks.values()):
-                if other.id == track.id or other.id not in self._tracks or other.proposal_only:
-                    continue
-                if int(other.floor_key) != int(track.floor_key) or not same_label(
-                        other.label, track.label, bool(self.ecfg.normalize_labels)):
-                    continue
-                if mutual_overlap(track, other, float(self.ecfg.assoc_3d_inflate),
-                                  str(self.ecfg.overlap_mode), int(self.ecfg.overlap_dilate),
-                                  bool(self.ecfg.merge_symmetric)) < float(self.ecfg.merge_overlap):
-                    continue
-                keep, drop = choose_keeper(track, other)
-                from .merge import merge_into
-
-                merge_into(keep, drop)
-                del self._tracks[drop.id]
-                self._merged_into[drop.id] = keep.id
-                self.funnel["merged"] = self.funnel.get("merged", 0) + 1
-                self._merged_report(keep)
-                if keep.buffer is not None and keep.buffer.n_views >= 1:
-                    refit = Ellipsoid.fit_points(keep.buffer.points(),
-                                                 np.asarray(getattr(keep.buffer, "view_dirs", [])), self.ecfg,
-                                                 yaw=self._yaw_ref())
-                    if refit is not None:
-                        keep.ellipsoid = refit
-                track = keep
-            track.buffer.compress(int(self.ecfg.summary_voxels))
-            track.finalized_views = track.buffer.n_views
-            self.funnel["finalized"] = self.funnel.get("finalized", 0) + 1
-            changed = True
-        return changed
-
-    def consolidate(self) -> int:
-        """Fold small same-label fragments into the track they belong to
-        (merge.consolidate_minor), before a snapshot is written. Returns the
-        number of tracks folded; 0 and untouched when
-        `scene_graph.ellipsoid.consolidate_max_obs` is 0."""
-        k = int(self.ecfg.consolidate_max_obs)
-        if k <= 0:
-            return 0
-        from .merge import consolidate_minor, merge_into
-
-        pairs = consolidate_minor(list(self._tracks.values()), k,
-                                  float(self.ecfg.consolidate_gap_m),
-                                  float(self.ecfg.consolidate_ratio),
-                                  bool(self.ecfg.normalize_labels))
-        for drop_id, keep_id in pairs:
-            keep, drop = self._tracks[keep_id], self._tracks.pop(drop_id)
-            merge_into(keep, drop)
-            self._merged_into[drop_id] = keep_id
-            self._merged_report(keep)
-        if pairs:
-            self.funnel["consolidated"] = self.funnel.get("consolidated", 0) + len(pairs)
-            relink([t for t in self._tracks.values() if not t.proposal_only],
-                   self.link_dist_m, max_frame_gap=self.link_max_frame_gap)
-        return len(pairs)
 
     # ------------------------------------------------------------- internals
 

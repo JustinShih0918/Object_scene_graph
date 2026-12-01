@@ -172,13 +172,8 @@ def main(cfg: DictConfig) -> None:
             )
             if target_log:
                 (out / f"{ep.name}.targets.jsonl").write_text("".join(x + "\n" for x in target_lines))
-            recorded_state = final_blob(layer)   # what final.json holds: before the save
+            recorded_state = final_blob(layer)   # what final.json holds
             blob = recorded_state
-            # Pass 1 saved this episode's map: consolidate as
-            # prior_map.save_map_for_scene does (a no-op unless enabled), and
-            # the next episode starts from the consolidated state.
-            if meta.get("map_out") and layer.consolidate():
-                blob = final_blob(layer)
             finals[ep.name] = blob
             refs = {str(t.id): [None if getattr(o, "det_ref", None) is None else list(o.det_ref)
                                 for o in t.observations] for t in layer._tracks.values()}

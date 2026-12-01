@@ -162,9 +162,7 @@ class ObjectTrack:
     buffer: Optional[Any] = None          # VoxelBuffer of this object's depth points
     geom_provisional: bool = False        # seeded from a truncated view
     last_kf: int = -1                     # ObjectLayer keyframe index of the last observation
-    finalized_views: int = 0              # buffer views the last finalise had seen
-    fuse_fit_n: int = 0                   # `fuse`: buffer size at the last geometry fit
-    assoc_ellipsoid: Optional[Ellipsoid] = None   # decouple_geometry: what association projects
+    fuse_fit_n: int = 0                   # `fuse_report`: fused buffer size at the last box fit
     # `fuse_report`: the fused buffer and the world box fitted to it (R = I),
     # reported in place of the ellipsoid; nothing in the layer reads them.
     fuse_buffer: Optional[Any] = None
@@ -209,11 +207,7 @@ class DataAssociator:
         # Project every track's ellipsoid into the current frame (2D ellipse).
         projections = {}
         for tr in tracks:
-            # `assoc_ellipsoid`: the move-limited copy association keeps when
-            # scene_graph.ellipsoid.decouple_geometry lets the reported
-            # geometry follow the buffer further than the limit allows.
-            src = tr.ellipsoid if getattr(tr, "assoc_ellipsoid", None) is None else tr.assoc_ellipsoid
-            ell = src.project(K, T_cw)
+            ell = tr.ellipsoid.project(K, T_cw)
             if ell is not None:
                 projections[tr.id] = (tr, ell)
 

@@ -239,8 +239,6 @@ def _fit_in_frame(world: np.ndarray, R: np.ndarray, ecfg, one_sided: bool) -> Op
         rule = str(ecfg.depth_axis)
         if rule == "lateral":
             depth_half = max(float(half[0]), vis)
-        elif rule == "mean_ab":
-            depth_half = max(0.5 * float(half[0] + half[1]), vis)
         elif rule == "thickness":
             depth_half = vis
         else:
