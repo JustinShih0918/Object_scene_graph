@@ -134,6 +134,8 @@ class PresenceFilter:
         visibility_gate: bool = True,
         freeze_misses: bool = False,
         miss_is_final: bool = False,
+        occlusion_gate: bool = True,
+        arrival_policy: str = "",
     ) -> None:
         self.recall = recall or RecallModel()
         self.q = float(q_false_alarm)
@@ -187,13 +189,27 @@ class PresenceFilter:
         # place stays excluded (n_withdrawn_seen counts them). Off, nothing changes.
         self.miss_is_final = bool(miss_is_final)
         self.n_withdrawn_seen = 0
+        # Stage 2 review E1c (`scene_graph.presence.occlusion_gate=false`): only
+        # the occlusion veto is dropped. On, nothing below changes.
+        self.occlusion_gate = bool(occlusion_gate)
+        # Stage 2 review E2 (`scene_graph.presence.arrival_policy`): keyframe
+        # misses frozen as in `freeze_misses`; the arrival check withdraws
+        # (verification/absence.py, agent/nav_agent.py). "" changes nothing.
+        self.arrival_policy = str(arrival_policy or "")
+        if self.arrival_policy not in ("", "set_aside", "explore"):
+            raise ValueError(f"scene_graph.presence.arrival_policy must be '', set_aside or explore, "
+                             f"got {self.arrival_policy!r}")
+        self.freeze_keyframe_misses = self.freeze_misses or bool(self.arrival_policy)
         self.n_expected = 0
         self.n_negative = 0
         self.n_positive = 0
 
     def _absorbed(self, state: PresenceState) -> bool:
         """True when `state` is (or has just become) withdrawn."""
-        if not (self.absorbing or self.miss_is_final):
+        # A track withdrawn by `withdraw` (miss_is_final, arrival_policy, the
+        # presence oracle) stays withdrawn; with none of those on, no state is
+        # ever withdrawn and this returns False as before.
+        if not (self.absorbing or self.miss_is_final or state.withdrawn):
             return False
         if self.absorbing and not state.withdrawn and state.p < self.absorb_below_p:
             state.withdrawn = True
@@ -309,7 +325,7 @@ class PresenceFilter:
         # separates the case that must update the belief from the case that
         # must not.
         occluded = float(np.mean(depths < near)) if len(depths) else 0.0
-        if gate and occluded > self.occ_ratio_max:
+        if gate and self.occlusion_gate and occluded > self.occ_ratio_max:
             return None  # something is in front: this frame cannot see the pose
 
         # How obliquely are we looking? Cheap proxy: the camera's optical axis
@@ -412,7 +428,7 @@ class PresenceFilter:
                 state.log_odds += math.log(r / self.q)
                 state.last_seen_kf = frame.frame_id
                 self.n_positive += 1
-            elif exp is not None and self.freeze_misses:
+            elif exp is not None and self.freeze_keyframe_misses:
                 self.n_frozen += 1
             elif exp is not None:
                 state.log_odds += math.log((1.0 - exp.recall) / (1.0 - self.q))

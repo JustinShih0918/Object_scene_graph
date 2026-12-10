@@ -132,6 +132,10 @@ def _algorithm_fingerprint(cfg) -> dict:
         "presence_absorbing": bool(getattr(cfg.scene_graph.presence, "absorbing", False)),
         "return_after_absence": bool(getattr(cfg.ycb, "return_after_absence", False)),
         "missed_prior_target_p": float(getattr(cfg.ycb, "missed_prior_target_p", 0.0) or 0.0),
+        # Stage 2 review switches (2026-12-10), outside the fingerprinted groups.
+        "presence_occlusion_gate": bool(getattr(cfg.scene_graph.presence, "occlusion_gate", True)),
+        "presence_arrival_policy": str(getattr(cfg.scene_graph.presence, "arrival_policy", "") or ""),
+        "presence_oracle": bool(getattr(cfg.ycb, "presence_oracle", False)),
         "map_in_by_episode": bool(getattr(cfg.ycb, "map_in_by_episode", "")),
         "revive_prior_target_log_odds": float(
             getattr(cfg.scene_graph.presence, "revive_prior_target_log_odds", 0.0)),
@@ -307,6 +311,7 @@ def run_eval(cfg) -> dict:
             # "climb_route_start_near_m" "climb_surfaces_horizontal" "climb_route_seed_nearest"
             # "climb_route_stall_pause_scan" "climb_route_replan_near_m"
             # "storey_return_ratio" "storey_refute_discount"
+            # "storey_memory_bar" "storey_coverage_switch"
             # "descent_goal" (floor.*, not in the algorithm fingerprint: see the config dump)
             **_algorithm_fingerprint(cfg),
         },

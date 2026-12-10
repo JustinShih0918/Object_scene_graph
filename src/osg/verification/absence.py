@@ -108,9 +108,11 @@ class AbsenceSensor:
                 return None
 
         p = presence_filter.apply_reading(track, False, recall)
-        if getattr(presence_filter, "miss_is_final", False):
+        if getattr(presence_filter, "miss_is_final", False) or getattr(presence_filter, "arrival_policy", ""):
             # `scene_graph.presence.miss_is_final`: the arrival finding nothing
             # is the robot's own miss, so it withdraws the track for the episode.
+            # `arrival_policy` (B2 set_aside / B3 explore) withdraws it the same
+            # way; B3 then withdraws the label's other prior tracks (nav_agent).
             presence_filter.withdraw(track.presence)
             p = track.presence.p
         # The agent went there and the sensors said no. Whatever happens to the

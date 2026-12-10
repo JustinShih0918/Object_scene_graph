@@ -65,9 +65,16 @@ class StoreyBelief:
         # privileged ceiling that puts all belief on the true storey, read off
         # `oracle_y` (the object's height, set by the harness).
         self.chooser = str(getattr(cfg, "storey_chooser", "belief") or "belief")
-        if self.chooser not in ("belief", "semantic", "oracle", "llm"):
-            raise ValueError(f"exploration.storey_chooser must be belief, semantic, oracle or llm, "
-                             f"got {self.chooser!r}")
+        # Stage 2 review E3 (de-confounded H2): "remembered_semantic" (T1) is
+        # Eq. 5 while any target-labelled track is at or above the candidacy bar
+        # (`storey_memory_bar`) -- so the robot first goes where the map put the
+        # target -- and the semantic chooser's affinity mass once every such
+        # track has fallen below it; "coverage" (T2) ignores the target's
+        # evidence and asks for the least-covered other storey once this one's
+        # coverage reaches `storey_coverage_switch`.
+        if self.chooser not in ("belief", "semantic", "oracle", "llm", "remembered_semantic", "coverage"):
+            raise ValueError(f"exploration.storey_chooser must be belief, semantic, oracle, llm, "
+                             f"remembered_semantic or coverage, got {self.chooser!r}")
         self.oracle_y: Optional[float] = None
         # "llm": `llm_ask(step, post, steps_here)` returns the storey key the text
         # model chose, or None when it was not asked (or failed); set by
@@ -182,7 +189,13 @@ class StoreyBelief:
             anchor_miss[k] *= 1.0 - p
         anchor = {k: 1.0 - v for k, v in anchor_miss.items()}
         mass = None
-        if self.chooser == "semantic":
+        use_semantic = self.chooser == "semantic"
+        if self.chooser == "remembered_semantic":
+            bar = float(getattr(self.cfg, "storey_memory_bar", 0.45))
+            use_semantic = not any(float(t[1]) >= bar for t in tracks)
+        if self.chooser == "coverage":
+            anchor = {k: 1.0 for k in storeys}
+        if use_semantic:
             mass = {k: 0.0 for k in storeys}
             for key, m in (semantic or {}).items():
                 head = rep.get(int(key))
@@ -271,7 +284,13 @@ class StoreyBelief:
         P, here = post["P"], post["current"]
         others = [k for k in P if k != here]
         choice = None
-        if others and here in P:
+        if self.chooser == "coverage" and others and here in P:
+            theta = float(getattr(self.cfg, "storey_coverage_switch", 0.7))
+            cover = post["cover"]
+            fresh = [k for k in others if cover.get(k, 0.0) < theta]
+            if fresh and (cover.get(here, 0.0) >= theta or self._requested in fresh):
+                choice = min(fresh, key=lambda k: (cover.get(k, 0.0), k))
+        elif others and here in P:
             best = max(others, key=lambda k: (P[k], -k))
             ratio = float(getattr(self.cfg, "storey_switch_ratio", 1.3))
             back = float(getattr(self.cfg, "storey_return_ratio", 0.0) or 0.0)

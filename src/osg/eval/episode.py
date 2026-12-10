@@ -113,6 +113,11 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
     if outcome.map_note is not None and missed_p > 0.0:
         outcome.map_note["missed_demoted"] = demote_prior_target(
             agent, target, authored_episode_metadata(episode).get("target_position"), missed_p)
+    if outcome.map_note is not None and bool(getattr(cfg.ycb, "presence_oracle", False)):
+        from .prior_map import oracle_prior_target
+        outcome.map_note["presence_oracle"] = oracle_prior_target(
+            agent, target, authored_episode_metadata(episode).get("target_position"),
+            cap=float(cfg.scene_graph.presence.reload_max_log_odds))
     outcome.obstacle_note = load_obstacle_map(cfg, agent, scene)
 
     # Height is tracked alongside the 2D trajectory (rather than making

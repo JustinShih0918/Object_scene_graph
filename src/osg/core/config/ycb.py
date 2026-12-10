@@ -128,6 +128,11 @@ class YCBAuthoredConfig:
     # prior target-labelled track within 1 m of the object is set to this belief
     # (or left lower), i.e. below the candidacy bar. 0 = off.
     missed_prior_target_p: float = 0.0
+    # Stage 2 review S8, PRIVILEGED: the presence oracle. Before the first step,
+    # prior target-labelled tracks within 1 m of the object are raised to the
+    # reload cap and every other one is withdrawn (eval/prior_map.py
+    # `oracle_prior_target`): the ceiling of revising presence. False = as measured.
+    presence_oracle: bool = False
     # Two-pass benchmark (docs/history/DYNAMIC_SCENES.md, Phase 2). Pass 1 explores the
     # STATIC layout and writes one snapshot per scene to `map_out`; pass 2 runs
     # the moved layout and starts from `map_in`, so the map the agent navigates

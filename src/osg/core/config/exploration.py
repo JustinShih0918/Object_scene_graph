@@ -228,6 +228,12 @@ class ExplorationConfig:
     # rooms and furniture (no target track), on ASCENT's cadence
     # (`floor_ask_every`, `floor_min_steps`), and the agent goes there.
     storey_chooser: str = "belief"
+    # "remembered_semantic" (T1): Eq. 5 while any target-labelled track is at or
+    # above this belief (the candidacy bar), the affinity mass once none is.
+    storey_memory_bar: float = 0.45
+    # "coverage" (T2): ask for the least-covered other storey once this one's
+    # coverage reaches this fraction (only storeys still below it are asked for).
+    storey_coverage_switch: float = 0.7
     # Refinement H2' (paper Eq. 6): a refutation on a storey this episode -- a
     # failed stop, or a target-labelled track withdrawn by misses -- multiplies
     # every UNSEEN target track's weight on that storey by this, once per

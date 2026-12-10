@@ -1662,6 +1662,19 @@ class NavAgent:
             track, self.target, frame, self.object_layer.presence_filter,
             self.approach.scan_expected, reason,
         )
+        pf = self.object_layer.presence_filter
+        if verdict is not None and pf is not None and getattr(pf, "arrival_policy", "") == "explore":
+            # B3 (`scene_graph.presence.arrival_policy=explore`): the remembered
+            # place was empty, so the memory of the target is dropped whole --
+            # every prior-map track of its label is withdrawn and the search
+            # carries on from what this episode sees.
+            from ..core.labels import same_label
+
+            for t in self.object_layer.tracks():
+                if (getattr(t, "from_prior", False) and same_label(t.label, self.target)
+                        and not t.presence.withdrawn):
+                    pf.withdraw(t.presence)
+                    self.stats["arrival_explore_withdrawn"] = self.stats.get("arrival_explore_withdrawn", 0) + 1
         if verdict is None or not verdict.abandon:
             return None
         self.presence_events.append(

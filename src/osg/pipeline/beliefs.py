@@ -96,4 +96,6 @@ def build_presence_filter(cfg):
         visibility_gate=bool(getattr(pc, "visibility_gate", True)),
         freeze_misses=bool(getattr(pc, "freeze_misses", False)),
         miss_is_final=bool(getattr(pc, "miss_is_final", False)),
+        occlusion_gate=bool(getattr(pc, "occlusion_gate", True)),
+        arrival_policy=str(getattr(pc, "arrival_policy", "") or ""),
     )

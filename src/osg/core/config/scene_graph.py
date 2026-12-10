@@ -112,6 +112,20 @@ class PresenceConfig:
     # excluded. Appearance verdicts and failed stops act as always and do not
     # withdraw. Unlike `absorbing` there is no threshold. False = every arm as measured.
     miss_is_final: bool = False
+    # ABLATION (Stage 2 review E1c): false drops ONLY the occlusion gate of the
+    # expectation channel (a frame where something nearer than the pose fills
+    # more than `occ_ratio_max` of its depth samples still counts as a miss);
+    # size, range and readable depth still veto. True = every arm as measured.
+    occlusion_gate: bool = True
+    # BASELINES (Stage 2 review E2, updating prior-map baselines in this stack):
+    # the robot's own keyframe misses are frozen as in `freeze_misses`, and only
+    # an arrival that finds nothing acts --
+    #   "set_aside" (B2, DualMap-style): the track it arrived at is withdrawn for
+    #               the episode and the next candidate is tried;
+    #   "explore"   (B3): every prior-map track of the target label is withdrawn,
+    #               so the search goes on as if the map held no memory of it.
+    # "" = every arm as measured.
+    arrival_policy: str = ""
     # JSONL of expectation features per keyframe, for scripts/fit_recall_model.py.
     log_path: str = ""
 

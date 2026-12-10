@@ -656,6 +656,40 @@ def save_episode_memory(cfg, agent, episode, scene: str) -> Optional[str]:
     return str(path)
 
 
+def oracle_prior_target(agent, target: str, target_position, cap: float = 1.5,
+                        radius_m: float = 1.0) -> dict:
+    """The presence oracle (`ycb.presence_oracle`, Stage 2 review S8): the prior's
+    target-labelled tracks are told the truth before the first step. A track within
+    `radius_m` (horizontal, same storey band) of the object is raised to the reload
+    cap if it sits below it; every other one is withdrawn for the episode (held at
+    the floor, deaf to later readings). Privileged: the ceiling of revising presence."""
+    from ..core.labels import same_label
+
+    out = {"kept": 0, "raised": 0, "withdrawn": 0}
+    if target_position is None:
+        return out
+    agent = getattr(agent, "world", None) or agent
+    layer = agent.object_layer
+    pf = getattr(layer, "presence_filter", None)
+    goal = np.asarray(target_position, dtype=float)
+    cap = float(cap)  # scene_graph.presence.reload_max_log_odds (p 0.82)
+    for track in layer.tracks():
+        if not getattr(track, "from_prior", False) or not same_label(getattr(track, "label", ""), target):
+            continue
+        if getattr(track, "presence", None) is None:
+            continue
+        c = np.asarray(layer.center_of(track), dtype=float)
+        if abs(c[1] - goal[1]) <= 1.0 and float(np.hypot(c[0] - goal[0], c[2] - goal[2])) <= radius_m:
+            if track.presence.log_odds < cap:
+                track.presence.log_odds = cap
+                out["raised"] += 1
+            out["kept"] += 1
+        elif pf is not None:
+            pf.withdraw(track.presence)
+            out["withdrawn"] += 1
+    return out
+
+
 def demote_prior_target(agent, target: str, target_position, p: float,
                         radius_m: float = 1.0) -> int:
     """The "missed in mapping" test: every prior target-labelled track within

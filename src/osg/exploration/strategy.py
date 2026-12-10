@@ -368,7 +368,7 @@ class ExplorationStrategy:
                     world.step, world.storeys, tracks,
                     world.floor_id, detail=detail,
                     semantic=(self._semantic_storey_mass(world)
-                              if self.storey_belief.chooser == "semantic" else None),
+                              if self.storey_belief.chooser in ("semantic", "remembered_semantic") else None),
                     refuted=None if lapse is None else lapse["refuted"],
                 )
                 if retirement is not None and retirement.n_twins_dropped:
