@@ -599,6 +599,7 @@
   "scene_graph.presence.absorbing": false,
   "scene_graph.presence.depth_tol_m": 0.15,
   "scene_graph.presence.enabled": false,
+  "scene_graph.presence.freeze_misses": false,
   "scene_graph.presence.img_inside_frac": 0.5,
   "scene_graph.presence.l_clamp": 6.0,
   "scene_graph.presence.l_clamp_pos": 3.0,

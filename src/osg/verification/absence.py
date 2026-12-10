@@ -72,6 +72,12 @@ class AbsenceSensor:
         vc = self.cfg
         if not vc.absence_on_arrival or presence_filter is None or track is None:
             return None
+        if getattr(presence_filter, "freeze_misses", False):
+            # The H1 control (`scene_graph.presence.freeze_misses`): an arrival
+            # that finds nothing is a miss too -- no reading, no absence_arrival,
+            # nothing abandoned. The stop stands, as with presence off.
+            self.stats["absence_frozen"] = self.stats.get("absence_frozen", 0) + 1
+            return None
         # "I got there and it was gone" requires having GOT THERE.
         #
         # In navmesh mode the follower returns None for arrived-or-unreachable

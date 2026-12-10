@@ -94,4 +94,5 @@ def build_presence_filter(cfg):
         absorbing=bool(getattr(pc, "absorbing", False)),
         absorb_below_p=float(pc.min_presence),
         visibility_gate=bool(getattr(pc, "visibility_gate", True)),
+        freeze_misses=bool(getattr(pc, "freeze_misses", False)),
     )

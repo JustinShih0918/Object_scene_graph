@@ -132,6 +132,7 @@ class PresenceFilter:
         absorbing: bool = False,
         absorb_below_p: float = 0.45,
         visibility_gate: bool = True,
+        freeze_misses: bool = False,
     ) -> None:
         self.recall = recall or RecallModel()
         self.q = float(q_false_alarm)
@@ -170,6 +171,11 @@ class PresenceFilter:
         # only "in frame" is asked -- size, range, occlusion and readable depth
         # no longer veto a miss. On, nothing below changes.
         self.visibility_gate = bool(visibility_gate)
+        # The H1 control (`scene_graph.presence.freeze_misses`): an expected miss
+        # in `update` is counted in n_frozen and changes nothing. Sightings and
+        # `apply_reading` are unaffected. Off, nothing below changes.
+        self.freeze_misses = bool(freeze_misses)
+        self.n_frozen = 0
         self.n_expected = 0
         self.n_negative = 0
         self.n_positive = 0
@@ -386,6 +392,8 @@ class PresenceFilter:
                 state.log_odds += math.log(r / self.q)
                 state.last_seen_kf = frame.frame_id
                 self.n_positive += 1
+            elif exp is not None and self.freeze_misses:
+                self.n_frozen += 1
             elif exp is not None:
                 state.log_odds += math.log((1.0 - exp.recall) / (1.0 - self.q))
                 state.last_absent_kf = frame.frame_id

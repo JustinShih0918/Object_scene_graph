@@ -1174,6 +1174,8 @@ class NavAgent:
             self.stats["presence_positive"] = pf.n_positive
             if pf.absorbing:
                 self.stats["presence_withdrawn"] = pf.n_withdrawn
+            if getattr(pf, "freeze_misses", False):
+                self.stats["presence_frozen"] = pf.n_frozen
             self.stats["presence_disbelieved"] = sum(
                 1 for t in self.object_layer.tracks() if t.presence.p < 0.1
             )

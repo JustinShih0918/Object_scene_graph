@@ -467,3 +467,29 @@ def test_without_the_visibility_gate_out_of_frame_still_says_nothing():
     pf = filt(visibility_gate=False)
     assert pf.expectation(track(center=(0.0, 0.0, -2.0)), frame(5.0)) is None
     assert pf.expectation(track(center=(30.0, 0.0, 2.0)), frame(5.0)) is None
+
+
+# ------------------------ H1 control: scene_graph.presence.freeze_misses=true
+
+
+def test_frozen_misses_leave_the_belief_untouched():
+    tr, f, pf = track(), frame(5.0), filt(freeze_misses=True)
+    before = tr.presence.log_odds
+    pf.update([tr], f, [])
+    assert tr.presence.log_odds == before
+    assert tr.presence.n_missed == 0 and pf.n_negative == 0
+    assert pf.n_frozen == 1
+
+
+def test_frozen_misses_still_raise_on_a_sighting():
+    tr, f, pf = track(), frame(2.0), filt(freeze_misses=True, l_clamp_pos=100.0)
+    before = tr.presence.log_odds
+    pf.update([tr], f, [detection_over(tr, f)])
+    assert tr.presence.log_odds == pytest.approx(before + POS, abs=1e-12)
+    assert pf.n_frozen == 0
+
+
+def test_frozen_misses_still_take_an_appearance_verdict():
+    tr, pf = track(), filt(freeze_misses=True)
+    before = tr.presence.p
+    assert pf.apply_reading(tr, False, recall=0.8) < before

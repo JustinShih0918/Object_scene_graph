@@ -96,6 +96,15 @@ class PresenceConfig:
     # no detection counts as a miss. The in-frame test and the recall model
     # stay. True = the gated filter every arm runs.
     visibility_gate: bool = True
+    # CONTROL for H1 (Stage 2, "HM": only the misses frozen): the robot's own
+    # misses stop counting -- a keyframe that expected the track and saw nothing
+    # leaves its log-odds and n_missed alone (counted in n_frozen), and the
+    # arrival absence check (verification/absence.py) takes no reading, records
+    # no absence_arrival and abandons nothing. Sightings, apply_reading (the
+    # appearance gate's verdicts) and the search glance are untouched, so R vs
+    # HM isolates "own misses lower presence"; presence.enabled=false (H)
+    # switches all of those off at once. False = every arm as measured.
+    freeze_misses: bool = False
     # JSONL of expectation features per keyframe, for scripts/fit_recall_model.py.
     log_path: str = ""
 

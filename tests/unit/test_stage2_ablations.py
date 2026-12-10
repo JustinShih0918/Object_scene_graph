@@ -353,3 +353,21 @@ def test_target_tracks_reports_refutations_only_when_asked():
     out = target_tracks(layer, "bowl", lapse=lapse)
     assert sorted(lapse["refuted"]) == [3.8, 3.9]
     assert [t[2] for t in out] == [False, False, True]
+
+
+# ---------------------------------- H1 control: absence on arrival is a miss too
+
+def test_frozen_misses_take_no_reading_on_arrival():
+    from osg.verification.absence import AbsenceSensor
+
+    cfg = SimpleNamespace(verification=SimpleNamespace(
+        absence_on_arrival=True, absence_max_range_m=0.0, detector_absence_recall=0.8,
+        absence_requires_expectation=False, abandon_below_p=0.45))
+    stats = {}
+    sensor = AbsenceSensor(cfg, profiler=None, stats=stats)
+    t = SimpleNamespace(presence=PresenceState(log_odds=1.5), absence_arrivals=0, identity_rejections=0)
+    assert sensor.observe(t, "bowl", None, PresenceFilter(freeze_misses=True), 0, "test") is None
+    assert t.absence_arrivals == 0 and t.presence.log_odds == 1.5
+    assert stats == {"absence_frozen": 1}
+    verdict = sensor.observe(t, "bowl", None, PresenceFilter(), 0, "test")
+    assert verdict is not None and t.absence_arrivals == 1 and t.presence.log_odds < 1.5
