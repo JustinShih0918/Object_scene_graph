@@ -576,10 +576,13 @@ def save_map_for_scene(cfg, agent, episode) -> None:
 
 
 def load_prior_map(
-    cfg, agent, scene: str, *, initial_floor_y: Optional[float] = None
+    cfg, agent, scene: str, *, initial_floor_y: Optional[float] = None,
+    root: Optional[str] = None,
 ) -> Optional[dict]:
-    """Pass 2: start from the map pass 1 built, not from an empty one."""
-    root = str(cfg.ycb.map_in or "")
+    """Pass 2: start from the map pass 1 built, not from an empty one.
+
+    `root` overrides `ycb.map_in` for this episode (`episode_map_root`)."""
+    root = str(root or cfg.ycb.map_in or "")
     if not root:
         return None
     from ..graph.map_store import apply_map, load_map
@@ -612,3 +615,71 @@ def load_prior_map(
         "schema_version": int(blob.get("schema_version", 1)),
         "floors": len(blob.get("floors") or [0]),
     }
+
+
+# ------------------------------------------------- Stage 2: memory across episodes
+
+def _partner_tag(episode) -> str:
+    """The moved-layout episode of the same object and seed: S0's S1 partner."""
+
+    # The episode id, not `episode_tag`: the tag also carries the layout id,
+    # which differs between the two layouts by construction.
+    return safe_tag(str(episode.episode_id)).replace("__static__", "__cross_anchor_01__")
+
+
+def episode_map_root(cfg, episode) -> Optional[str]:
+    """`ycb.map_in_by_episode/<partner tag>` when set, else None (the pass-1 map).
+
+    The three-stage "objects that return" test: the static-layout episode starts
+    from the memory its moved-layout partner ended with (`save_episode_memory`)."""
+    root = str(getattr(cfg.ycb, "map_in_by_episode", "") or "")
+    if not root:
+        return None
+    return str(Path(root) / _partner_tag(episode))
+
+
+def save_episode_memory(cfg, agent, episode, scene: str) -> Optional[str]:
+    """Write the agent's memory as the episode ENDED, in the pass-1 snapshot
+    format, under `ycb.episode_map_out/<episode id>/`. Presence beliefs are kept
+    as they are (a withdrawn track stays withdrawn, `map_store`), so the next
+    episode reloads them under the usual cap."""
+    from ..graph.map_store import save_map
+
+    root = str(getattr(cfg.ycb, "episode_map_out", "") or "")
+    agent = getattr(agent, "world", None) or agent
+    if not root or not hasattr(agent, "_floor_stack"):
+        return None
+    authored = authored_episode_metadata(episode)
+    path = _map_path(str(Path(root) / safe_tag(str(episode.episode_id))), scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_map(path, agent, scene=scene, layout_id=str(authored.get("layout_id", "")))
+    return str(path)
+
+
+def demote_prior_target(agent, target: str, target_position, p: float,
+                        radius_m: float = 1.0) -> int:
+    """The "missed in mapping" test: every prior target-labelled track within
+    `radius_m` (horizontal, same storey band) of the object is set to belief `p`
+    -- or left lower -- as if pass 1 had disbelieved it. Returns how many."""
+    import math
+
+    from ..core.labels import same_label
+
+    if target_position is None:
+        return 0
+    agent = getattr(agent, "world", None) or agent
+    layer = agent.object_layer
+    goal = np.asarray(target_position, dtype=float)
+    cap = math.log(p / (1.0 - p))
+    n = 0
+    for track in layer.tracks():
+        if not getattr(track, "from_prior", False) or not same_label(getattr(track, "label", ""), target):
+            continue
+        c = np.asarray(layer.center_of(track), dtype=float)
+        if abs(c[1] - goal[1]) > 1.0 or float(np.hypot(c[0] - goal[0], c[2] - goal[2])) > radius_m:
+            continue
+        if getattr(track, "presence", None) is None:
+            continue
+        track.presence.log_odds = min(float(track.presence.log_odds), cap)
+        n += 1
+    return n

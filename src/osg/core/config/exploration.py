@@ -223,7 +223,10 @@ class ExplorationConfig:
     # Stage 2 planned tests (exploration/storey_belief.py): "belief" = Eq. 5;
     # "semantic" swaps only the anchor term for each storey's affinity mass
     # (sum of the surfaces' b(x), peak-normalised), coverage and the switch
-    # rule unchanged; "oracle" = the true storey (privileged ceiling).
+    # rule unchanged; "oracle" = the true storey (privileged ceiling); "llm" =
+    # ASCENT's floor choice: the text model picks the storey from each storey's
+    # rooms and furniture (no target track), on ASCENT's cadence
+    # (`floor_ask_every`, `floor_min_steps`), and the agent goes there.
     storey_chooser: str = "belief"
     storey_block_m: float = 0.5
     # Belief carried by the single most plausible mapped surface. The candidate

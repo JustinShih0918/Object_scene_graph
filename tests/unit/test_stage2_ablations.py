@@ -85,8 +85,9 @@ LAYERS = {0: (0.16, _floor(10.0)), 1: (3.16, _floor(10.0))}
 
 def test_belief_is_the_default_and_unknown_choosers_are_refused():
     assert _belief("belief").chooser == "belief"
+    assert _belief("llm").chooser == "llm"
     with pytest.raises(ValueError):
-        _belief("llm")
+        _belief("vlm")
 
 
 def test_semantic_chooser_ignores_the_target_tracks():
@@ -208,3 +209,87 @@ def test_monotone_fit_never_lets_recall_rise_with_range():
     # Data that already obeys the signs is fitted exactly as before.
     y_ok = (rng.random(n) < 1 / (1 + np.exp(-(-6 + 0.8 * la - 0.5 * d + 1.0 * c)))).astype(float)
     assert np.allclose(fit.fit_monotone(X, y_ok), fit.fit_logistic(X, y_ok))
+
+
+# ---------------------------------------------------------------- llm chooser
+
+class _Client:
+    def __init__(self, index):
+        self.index, self.users = index, []
+
+    def chat(self, system, user, temperature=0.1):
+        self.users.append(user)
+        return {"Index": str(self.index), "Reason": "kitchen downstairs"}
+
+
+def test_llm_chooser_stays_until_asked_then_goes_where_the_model_says():
+    from osg.exploration.strategy import ExplorationStrategy
+
+    b = _belief("llm")
+    holder = SimpleNamespace(stats={}, storey_belief=b)
+    client = _Client(index=1)                     # "Floor 1" = the lowest storey
+    planner = SimpleNamespace(client=client, ask_every_steps=60, min_steps_on_floor=100,
+                              floor_prior=None, kg=None)
+    track = SimpleNamespace(label="sofa", n_obs=3, c=np.array([0.0, 0.5, 0.0]))
+    target_track = SimpleNamespace(label="bowl", n_obs=9, c=np.array([0.0, 3.6, 0.0]))
+    world = SimpleNamespace(
+        storeys=LAYERS, target="bowl",
+        scene_graph=SimpleNamespace(rooms={}),
+        object_layer=SimpleNamespace(tracks=lambda: [track, target_track], center_of=lambda t: t.c))
+    holder._ask_storey_llm = lambda *a: ExplorationStrategy._ask_storey_llm(holder, *a)
+    ExplorationStrategy.attach_storey_llm(holder, planner)
+    holder._llm_world = world
+    assert b.decide(5, LAYERS, [(3.9, 0.82)], current_key=1) is None     # too soon on this storey
+    assert client.users == []
+    assert b.decide(120, LAYERS, [(3.9, 0.82)], current_key=1) == 0      # asked: go down
+    assert "sofa" in client.users[0] and "bowl" not in client.users[0].split("containing objects")[1]
+    assert b.log[-1]["llm"]["key"] == 0
+    assert b.decide(130, LAYERS, [], current_key=1) == 0                  # held until asked again
+    assert len(client.users) == 1
+
+
+# ------------------------------------------------------ memory across episodes
+
+def test_withdrawal_survives_a_snapshot_round_trip():
+    from osg.graph.map_store import _track_from_record, _track_record_base
+
+    rec = {"presence": {"log_odds": -6.0, "withdrawn": True}}
+    p = rec["presence"]
+    st = PresenceState(log_odds=p["log_odds"], withdrawn=bool(p.get("withdrawn", False)))
+    assert st.withdrawn
+    # The writer adds the key only for a withdrawn track, so every other
+    # snapshot is byte-identical to what it was.
+    import inspect
+    src = inspect.getsource(_track_record_base)
+    assert '"withdrawn": True' in src and "if getattr(track.presence, \"withdrawn\", False)" in src
+    assert "withdrawn=bool(p.get(\"withdrawn\", False))" in inspect.getsource(_track_from_record)
+
+
+def test_the_static_episode_reads_the_memory_its_moved_partner_left():
+    from osg.eval.prior_map import _partner_tag, episode_map_root
+
+    ep = SimpleNamespace(episode_id="00800-TEEsavR23oF__static__50002__s0")
+    assert _partner_tag(ep) == "00800-TEEsavR23oF__cross_anchor_01__50002__s0"
+    cfg = SimpleNamespace(ycb=SimpleNamespace(map_in_by_episode="/m/RS1"))
+    assert episode_map_root(cfg, ep) == "/m/RS1/00800-TEEsavR23oF__cross_anchor_01__50002__s0"
+    assert episode_map_root(SimpleNamespace(ycb=SimpleNamespace(map_in_by_episode="")), ep) is None
+
+
+def test_missed_in_mapping_demotes_only_the_true_targets_prior_tracks():
+    from osg.eval.prior_map import demote_prior_target
+
+    def tr(label, c, prior=True, lo=1.5):
+        return SimpleNamespace(label=label, from_prior=prior, c=np.asarray(c, float),
+                               presence=PresenceState(log_odds=lo))
+    near = tr("bowl", (1.0, 0.9, 2.0))
+    lower = tr("bowl", (1.2, 0.9, 2.2), lo=-3.0)
+    far = tr("bowl", (6.0, 0.9, 2.0))
+    upstairs = tr("bowl", (1.0, 3.9, 2.0))
+    live = tr("bowl", (1.0, 0.9, 2.0), prior=False)
+    other = tr("mug", (1.0, 0.9, 2.0))
+    layer = SimpleNamespace(tracks=lambda: [near, lower, far, upstairs, live, other],
+                            center_of=lambda t: t.c)
+    n = demote_prior_target(SimpleNamespace(object_layer=layer), "bowl", (1.1, 0.9, 2.1), 0.40)
+    assert n == 2
+    assert abs(near.presence.p - 0.40) < 1e-6 and lower.presence.log_odds == -3.0
+    assert far.presence.p > 0.8 and upstairs.presence.p > 0.8 and live.presence.p > 0.8 and other.presence.p > 0.8

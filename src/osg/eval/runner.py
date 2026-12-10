@@ -131,6 +131,8 @@ def _algorithm_fingerprint(cfg) -> dict:
         # Stage 2 ablations, outside the fingerprinted groups.
         "presence_absorbing": bool(getattr(cfg.scene_graph.presence, "absorbing", False)),
         "return_after_absence": bool(getattr(cfg.ycb, "return_after_absence", False)),
+        "missed_prior_target_p": float(getattr(cfg.ycb, "missed_prior_target_p", 0.0) or 0.0),
+        "map_in_by_episode": bool(getattr(cfg.ycb, "map_in_by_episode", "")),
         "revive_prior_target_log_odds": float(
             getattr(cfg.scene_graph.presence, "revive_prior_target_log_odds", 0.0)),
         # FloorConfig is not otherwise fingerprinted. These three are the

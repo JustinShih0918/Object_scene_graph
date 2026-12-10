@@ -352,6 +352,7 @@ class ExplorationStrategy:
                 return None  # still on the way: stay committed to this surface
             self.mark_searched(world.step, arrived=arrived)
         if self.storey_belief is not None and world.storeys and self.forced_floor is None:
+            self._llm_world = world  # read by `_ask_storey_llm` during `decide`
             with self.profiler.timeit("storey_belief"):
                 retirement = self._retirement(world)
                 detail = [] if bool(getattr(self.cfg, "storey_log_tracks", False)) else None
@@ -876,6 +877,90 @@ class ExplorationStrategy:
                 )
                 return None
         return surface
+
+    def attach_storey_llm(self, planner) -> None:
+        """`exploration.storey_chooser=llm`: let `planner` (a FloorDecisionPlanner:
+        its client, floor and room priors, ASCENT's cadence) choose the storey."""
+        self._storey_llm = planner
+        self._storey_llm_last = -10_000
+        if self.storey_belief is not None:
+            self.storey_belief.llm_ask = self._ask_storey_llm
+
+    def _ask_storey_llm(self, step: int, post: dict, steps_here: int):
+        """ASCENT's floor question (`llm_planner.py:513-615`, prompt in
+        `llm/prompts.py`) over the storeys the belief knows, lowest first.
+
+        Each storey is described by its rooms and the labels of what is mapped on
+        it -- prior map and live -- with the target's own label left out, so the
+        answer is a semantic judgement and not a read-out of the remembered
+        object (ASCENT, mapping nothing in advance, sees a target only once it
+        has detected it). Asked every `ask_every_steps` once the agent has been
+        `min_steps_on_floor` on its storey, as ASCENT gates it. Returns
+        {"key", "index", "reason"} or None (not asked, or no usable answer)."""
+        from ..core.labels import same_label
+        from ..llm import prompts
+        from .floor_planner import _pct_lines
+
+        planner = getattr(self, "_storey_llm", None)
+        world = getattr(self, "_llm_world", None)
+        storeys = post.get("storeys") or {}
+        if planner is None or world is None or len(storeys) < 2:
+            return None
+        if step - self._storey_llm_last < int(planner.ask_every_steps):
+            return None
+        if steps_here < int(planner.min_steps_on_floor):
+            return None
+        self._storey_llm_last = step
+        order = sorted(storeys, key=lambda k: storeys[k])
+        here = post["current"]
+        layer_storey = {}
+        for k in (world.storeys or {}):
+            layer_storey[int(k)] = StoreyBelief.storey_of_height(float(world.storeys[k][0]), storeys)
+        rooms = {k: [] for k in order}
+        for room in getattr(world.scene_graph, "rooms", {}).values():
+            s = layer_storey.get(int(getattr(room, "floor_id", getattr(room, "floor", 0))))
+            if s in rooms and room.label:
+                rooms[s].append((int(getattr(room, "n_cells", 0)), room.label.replace("_", " ")))
+        objects = {k: [] for k in order}
+        layer = world.object_layer
+        for track in layer.tracks():
+            label = str(getattr(track, "label", ""))
+            if not label or same_label(label, world.target):
+                continue
+            s = StoreyBelief.storey_of_height(float(layer.center_of(track)[1]), storeys)
+            objects[s].append((int(getattr(track, "n_obs", 0)), label))
+        lines = []
+        for i, k in enumerate(order):
+            rn = ", ".join(dict.fromkeys(n for _, n in sorted(rooms[k], reverse=True)[:6]))
+            on = ", ".join(list(dict.fromkeys(n for _, n in sorted(objects[k], reverse=True)))[:10])
+            text = (f'{"Current floor" if k == here else "Other floor"}. There are room types: '
+                    f'{rn or "unknown rooms"}, containing objects: {on or "unknown objects"}')
+            if float(post["cover"].get(k, 0.0)) >= 0.5:
+                text += ". You do not need to explore this floor again"
+            lines.append(f'{" " * 8}"Floor {i + 1}": "{text}"')
+        floor_probs = (planner.floor_prior.probabilities(world.target, len(order))
+                       if getattr(planner, "floor_prior", None) is not None else {})
+        room_probs = (planner.kg.room_probabilities(world.target)
+                      if getattr(planner, "kg", None) is not None else {})
+        user = prompts.FLOOR_DECISION_USER.format(
+            example=prompts.FLOOR_DECISION_EXAMPLE, target=world.target,
+            floor_priors=_pct_lines(floor_probs, lambda k: f"Floor {int(k) + 1}"),
+            room_priors=_pct_lines(room_probs, lambda k: str(k).replace("_", " ").capitalize()),
+            floors=",\n".join(lines))
+        self.stats["storey_llm_asks"] = self.stats.get("storey_llm_asks", 0) + 1
+        try:
+            resp = planner.client.chat(prompts.FLOOR_DECISION_SYSTEM, user, temperature=0.0)
+            idx = int(str(resp.get("Index", "")).strip()) - 1
+        except Exception:  # noqa: BLE001 -- any failure keeps the previous choice
+            self.stats["storey_llm_errors"] = self.stats.get("storey_llm_errors", 0) + 1
+            return None
+        if not (0 <= idx < len(order)):
+            self.stats["storey_llm_errors"] = self.stats.get("storey_llm_errors", 0) + 1
+            return None
+        key = order[idx]
+        if key != here:
+            self.stats["storey_llm_moves"] = self.stats.get("storey_llm_moves", 0) + 1
+        return {"key": int(key), "index": idx + 1, "reason": str(resp.get("Reason", ""))[:160]}
 
     def _semantic_storey_mass(self, world: WorldView) -> Dict[int, float]:
         """`{layer key: sum of b(x)}` over the mapped surfaces of each known

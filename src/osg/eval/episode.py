@@ -25,7 +25,8 @@ import numpy as np
 from ..mapping.costmap import HEIGHT_AXIS, PLANE
 from .attempts import attempt_succeeded, rearm_after_failed_attempt
 from .instruments import GroundTruthVisibility
-from .prior_map import load_obstacle_map, load_prior_map, revive_prior_target
+from .prior_map import (demote_prior_target, episode_map_root, load_obstacle_map, load_prior_map,
+                        revive_prior_target, save_episode_memory)
 from .record import authored_episode_metadata, episode_tag
 
 
@@ -67,6 +68,7 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
         scene,
         initial_floor_y=float(frame.camera_position[HEIGHT_AXIS])
         - float(cfg.agent.camera_height),
+        root=episode_map_root(cfg, episode),
     )
     if outcome.map_note is not None:
         revived = revive_prior_target(cfg, agent, target)
@@ -107,6 +109,10 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
     # the scene-graph snapshot, because that is what creates the per-storey
     # layers this pastes into -- on a fresh stack there is only the one floor
     # to restore (eval/prior_map.py).
+    missed_p = float(getattr(cfg.ycb, "missed_prior_target_p", 0.0) or 0.0)
+    if outcome.map_note is not None and missed_p > 0.0:
+        outcome.map_note["missed_demoted"] = demote_prior_target(
+            agent, target, authored_episode_metadata(episode).get("target_position"), missed_p)
     outcome.obstacle_note = load_obstacle_map(cfg, agent, scene)
 
     # Height is tracked alongside the 2D trajectory (rather than making
@@ -190,6 +196,8 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
         outcome.trajectory_y.append(float(frame.camera_position[HEIGHT_AXIS]) - cam_h)
         outcome.steps += 1
     outcome.wall_time_s = round(time.time() - t0, 1)
+    if str(getattr(cfg.ycb, "episode_map_out", "") or ""):
+        save_episode_memory(cfg, agent, episode, scene)
     if returner is not None:
         env._return_summary = returner.summary()
     return outcome

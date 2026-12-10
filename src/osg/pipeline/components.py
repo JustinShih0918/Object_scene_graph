@@ -143,7 +143,9 @@ def build_ranker(cfg):
 
 
 def build_floor_planner(cfg):
-    if not bool(getattr(cfg.exploration, "floor_llm", False)):
+    # Also the client and priors of the "llm" storey chooser (Stage 2).
+    if not (bool(getattr(cfg.exploration, "floor_llm", False))
+            or str(getattr(cfg.exploration, "storey_chooser", "belief")) == "llm"):
         return None
     from ..exploration.floor_planner import FloorDecisionPlanner
     from ..exploration.knowledge_prior import FloorPrior, KnowledgeGraph

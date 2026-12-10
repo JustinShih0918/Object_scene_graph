@@ -117,6 +117,17 @@ class YCBAuthoredConfig:
     return_track_radius_m: float = 1.0
     # Refused (and recorded) when another placed object sits this close.
     return_block_m: float = 0.25
+    # Stage 2 "objects that return", three-stage form: S0 maps -> one episode in
+    # the moved layout S1 saves its END-OF-EPISODE memory under
+    # `episode_map_out/<episode tag>/` -> one episode in S0 loads the memory its
+    # S1 partner left (`map_in_by_episode`: the same object, `__static__` ->
+    # `__cross_anchor_01__`) instead of the pass-1 map. Empty = off.
+    episode_map_out: str = ""
+    map_in_by_episode: str = ""
+    # Stage 2 "missed in mapping": after the reload (and the prior vetting), every
+    # prior target-labelled track within 1 m of the object is set to this belief
+    # (or left lower), i.e. below the candidacy bar. 0 = off.
+    missed_prior_target_p: float = 0.0
     # Two-pass benchmark (docs/history/DYNAMIC_SCENES.md, Phase 2). Pass 1 explores the
     # STATIC layout and writes one snapshot per scene to `map_out`; pass 2 runs
     # the moved layout and starts from `map_in`, so the map the agent navigates

@@ -65,10 +65,14 @@ class StoreyBelief:
         # privileged ceiling that puts all belief on the true storey, read off
         # `oracle_y` (the object's height, set by the harness).
         self.chooser = str(getattr(cfg, "storey_chooser", "belief") or "belief")
-        if self.chooser not in ("belief", "semantic", "oracle"):
-            raise ValueError(f"exploration.storey_chooser must be belief, semantic or oracle, "
+        if self.chooser not in ("belief", "semantic", "oracle", "llm"):
+            raise ValueError(f"exploration.storey_chooser must be belief, semantic, oracle or llm, "
                              f"got {self.chooser!r}")
         self.oracle_y: Optional[float] = None
+        # "llm": `llm_ask(step, post, steps_here)` returns the storey key the text
+        # model chose, or None when it was not asked (or failed); set by
+        # `ExplorationStrategy.attach_storey_llm`.
+        self.llm_ask = None
         self.reset()
 
     def reset(self) -> None:
@@ -76,6 +80,10 @@ class StoreyBelief:
         self._requested: Optional[int] = None
         self.log: list = []
         self._last_logged: Optional[tuple] = None
+        self._llm_choice: Optional[int] = None
+        self._llm_note: Optional[dict] = None
+        self._here: Optional[int] = None
+        self._here_since = 0
 
     # ------------------------------------------------------------ coverage
 
@@ -169,6 +177,24 @@ class StoreyBelief:
                     mass[head] += float(m)
             peak = max(mass.values()) if mass else 0.0
             anchor = {k: (mass[k] / peak if peak > 0.0 else 0.0) for k in storeys}
+        if self.chooser == "llm" and storeys:
+            here = rep.get(int(current_key), int(current_key))
+            pick = self._llm_choice if self._llm_choice in storeys else here
+            P = {k: (1.0 if k == pick else 0.0) for k in storeys}
+            covered = {k: set() for k in storeys}
+            for key, blocks in self._covered.items():
+                head = rep.get(int(key))
+                if head is not None:
+                    covered[head] |= blocks
+            return {
+                "P": P,
+                "anchor": dict(P),
+                "cover": {k: (len(covered[k] & free[k]) / len(free[k]) if free[k] else 0.0)
+                          for k in storeys},
+                "storeys": storeys,
+                "current": here,
+                "mass": None,
+            }
         if self.chooser == "oracle" and self.oracle_y is not None and storeys:
             truth = self.storey_of_height(float(self.oracle_y), storeys)
             P = {k: (1.0 if k == truth else 0.0) for k in storeys}
@@ -217,6 +243,14 @@ class StoreyBelief:
         and a change in it logs a round too; it is never read.
         """
         post = self.posterior(layers, tracks, current_key, semantic=semantic)
+        if self.chooser == "llm" and self.llm_ask is not None:
+            if post["current"] != self._here:
+                self._here, self._here_since = post["current"], int(step)
+            answer = self.llm_ask(int(step), post, int(step) - self._here_since)
+            if answer is not None:
+                self._llm_choice = int(answer["key"])
+                self._llm_note = answer
+                post = self.posterior(layers, tracks, current_key, semantic=semantic)
         P, here = post["P"], post["current"]
         others = [k for k in P if k != here]
         choice = None
@@ -239,7 +273,7 @@ class StoreyBelief:
         key = (here, choice, tuple(sorted((k, round(v, 2)) for k, v in P.items())))
         if detail is not None:
             key += (tuple(sorted((t["id"], t["p"], t["rej"], t["vet"]) for t in detail)),)
-        if key != self._last_logged:
+        if key != self._last_logged or self._llm_note is not None:
             self._last_logged = key
             self.log.append({
                 "step": int(step),
@@ -252,6 +286,9 @@ class StoreyBelief:
             })
             if post.get("mass") is not None:
                 self.log[-1]["mass"] = {str(k): round(float(v), 3) for k, v in post["mass"].items()}
+            if self._llm_note is not None:
+                self.log[-1]["llm"] = self._llm_note
+                self._llm_note = None
             if detail is not None:
                 self.log[-1]["tracks"] = detail
         return choice

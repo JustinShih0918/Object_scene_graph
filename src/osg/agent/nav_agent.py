@@ -286,6 +286,9 @@ class NavAgent:
             cfg, self.selection_planner, scorer, self.viewpoint_planner,
             build_affinity_prior(cfg), self.stats, self.profiler,
         )
+        if (str(getattr(cfg.exploration, "storey_chooser", "belief")) == "llm"
+                and self.floor_planner is not None):
+            self.exploration.attach_storey_llm(self.floor_planner)
 
         self.reset(target_category)
 

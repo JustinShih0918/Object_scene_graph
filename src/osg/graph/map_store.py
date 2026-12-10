@@ -154,6 +154,7 @@ def _track_record_base(track: ObjectTrack) -> Dict[str, Any]:
             "last_absent_kf": track.presence.last_absent_kf,
             "n_expected": int(track.presence.n_expected),
             "n_missed": int(track.presence.n_missed),
+            **({"withdrawn": True} if getattr(track.presence, "withdrawn", False) else {}),
         },
         # Observations are the track's evidence: n_obs gates candidate
         # selection and the Wasserstein refiner reads them, so a snapshot that
@@ -201,6 +202,7 @@ def _track_from_record(rec: Dict[str, Any]) -> ObjectTrack:
         last_absent_kf=p.get("last_absent_kf"),
         n_expected=int(p.get("n_expected", 0)),
         n_missed=int(p.get("n_missed", 0)),
+        withdrawn=bool(p.get("withdrawn", False)),
     )
     track.observations = [
         Observation(
