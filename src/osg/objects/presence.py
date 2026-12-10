@@ -131,6 +131,7 @@ class PresenceFilter:
         log_path: str = "",
         absorbing: bool = False,
         absorb_below_p: float = 0.45,
+        visibility_gate: bool = True,
     ) -> None:
         self.recall = recall or RecallModel()
         self.q = float(q_false_alarm)
@@ -165,6 +166,10 @@ class PresenceFilter:
         self.absorbing = bool(absorbing)
         self.absorb_below_p = float(absorb_below_p)
         self.n_withdrawn = 0
+        # The VISIBILITY ablation (`scene_graph.presence.visibility_gate=false`):
+        # only "in frame" is asked -- size, range, occlusion and readable depth
+        # no longer veto a miss. On, nothing below changes.
+        self.visibility_gate = bool(visibility_gate)
         self.n_expected = 0
         self.n_negative = 0
         self.n_positive = 0
@@ -242,18 +247,21 @@ class PresenceFilter:
         elif self._inside_image_frac(ellipse, w, h) < self.img_inside_frac:
             return None
 
+        gate = self.visibility_gate
         z_c = track.ellipsoid.mean_depth_at(T_cw)
-        if not (self.range_m[0] <= z_c <= self.range_m[1]):
+        if gate and not (self.range_m[0] <= z_c <= self.range_m[1]):
             return None
-        if ellipse.area < self.min_area_px:
+        if gate and ellipse.area < self.min_area_px:
             return None
 
         pts = self._sample_pixels(ellipse, w, h)
         if pts is None:
-            return None
+            if gate:
+                return None
+            pts = np.zeros((0, 2), dtype=int)
         depths = frame.depth[pts[:, 1], pts[:, 0]]
         valid = depths > 1e-3
-        if int(valid.sum()) < self.min_depth_samples:
+        if gate and int(valid.sum()) < self.min_depth_samples:
             return None  # nothing readable here; refuse to conclude anything
         depths = depths[valid]
 
@@ -276,8 +284,8 @@ class PresenceFilter:
         # that cannot see the pose says nothing about it. One signed comparison
         # separates the case that must update the belief from the case that
         # must not.
-        occluded = float(np.mean(depths < near))
-        if occluded > self.occ_ratio_max:
+        occluded = float(np.mean(depths < near)) if len(depths) else 0.0
+        if gate and occluded > self.occ_ratio_max:
             return None  # something is in front: this frame cannot see the pose
 
         # How obliquely are we looking? Cheap proxy: the camera's optical axis

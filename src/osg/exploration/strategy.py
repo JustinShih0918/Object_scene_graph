@@ -356,16 +356,20 @@ class ExplorationStrategy:
             with self.profiler.timeit("storey_belief"):
                 retirement = self._retirement(world)
                 detail = [] if bool(getattr(self.cfg, "storey_log_tracks", False)) else None
+                lapse = ({"bar": self._anchor_min_presence}
+                         if float(getattr(self.cfg, "storey_refute_discount", 0.0) or 0.0) > 0.0
+                         else None)
+                tracks = target_tracks(world.object_layer, world.target,
+                                       max_rejections=self._max_identity_rejections,
+                                       rejection_discount=float(getattr(
+                                           self.cfg, "storey_rejection_discount", 0.3)),
+                                       retirement=retirement, detail=detail, lapse=lapse)
                 self.requested_floor = self.storey_belief.decide(
-                    world.step, world.storeys,
-                    target_tracks(world.object_layer, world.target,
-                                  max_rejections=self._max_identity_rejections,
-                                  rejection_discount=float(getattr(
-                                      self.cfg, "storey_rejection_discount", 0.3)),
-                                  retirement=retirement, detail=detail),
+                    world.step, world.storeys, tracks,
                     world.floor_id, detail=detail,
                     semantic=(self._semantic_storey_mass(world)
                               if self.storey_belief.chooser == "semantic" else None),
+                    refuted=None if lapse is None else lapse["refuted"],
                 )
                 if retirement is not None and retirement.n_twins_dropped:
                     self.stats["storey_belief_twins_dropped"] = (

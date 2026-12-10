@@ -228,6 +228,12 @@ class ExplorationConfig:
     # rooms and furniture (no target track), on ASCENT's cadence
     # (`floor_ask_every`, `floor_min_steps`), and the agent goes there.
     storey_chooser: str = "belief"
+    # Refinement H2' (paper Eq. 6): a refutation on a storey this episode -- a
+    # failed stop, or a target-labelled track withdrawn by misses -- multiplies
+    # every UNSEEN target track's weight on that storey by this, once per
+    # refutation; a track seen live this episode is not discounted. 0 = off
+    # (Eq. 5, as measured); the paper's value is 0.3.
+    storey_refute_discount: float = 0.0
     storey_block_m: float = 0.5
     # Belief carried by the single most plausible mapped surface. The candidate
     # priors are affinity x proximity normalised so the best of them equals this,

@@ -293,3 +293,63 @@ def test_missed_in_mapping_demotes_only_the_true_targets_prior_tracks():
     assert n == 2
     assert abs(near.presence.p - 0.40) < 1e-6 and lower.presence.log_odds == -3.0
     assert far.presence.p > 0.8 and upstairs.presence.p > 0.8 and live.presence.p > 0.8 and other.presence.p > 0.8
+
+
+# ------------------------------------------- refuted storey evidence lapses (H2')
+
+def _lapse_belief(eta: float) -> StoreyBelief:
+    b = _belief("belief")
+    b.cfg.storey_refute_discount = eta
+    return b
+
+
+def test_off_by_default_a_refutation_changes_nothing():
+    b0, b = _belief("belief"), _lapse_belief(0.0)
+    tracks = [(3.9, 0.9, False)]
+    assert b.posterior(LAYERS, tracks, 0, refuted=[3.9])["P"] == b0.posterior(LAYERS, [(3.9, 0.9)], 0)["P"]
+
+
+def test_a_refutation_discounts_unseen_tracks_on_its_storey_only():
+    b = _lapse_belief(0.3)
+    post = b.posterior(LAYERS, [(3.9, 0.9, False), (0.5, 0.5, False)], 0, refuted=[3.7])
+    assert post["anchor"][1] == pytest.approx(0.27)       # 0.9 * 0.3
+    assert post["anchor"][0] == pytest.approx(0.5)        # storey 0 has no refutation
+    assert post["refuted"] == {0: 0, 1: 1}
+    two = b.posterior(LAYERS, [(3.9, 0.9, False)], 0, refuted=[3.7, 3.8])
+    assert two["anchor"][1] == pytest.approx(0.9 * 0.09)  # eta ** r
+
+
+def test_a_track_seen_this_episode_is_not_discounted():
+    b = _lapse_belief(0.3)
+    post = b.posterior(LAYERS, [(3.9, 0.9, True)], 0, refuted=[3.7])
+    assert post["anchor"][1] == pytest.approx(0.9)
+
+
+def test_lapse_releases_the_agent_from_a_refuted_storey():
+    """Stranding: an unseen twin upstairs keeps asking for storey 1 after the
+    remembered pose there was refuted twice (a failed stop, then the track
+    withdrawn by misses); with eta the agent stays put."""
+    tracks = [(3.9, 0.9, False)]
+    refuted = [3.7, 3.8]
+    assert _lapse_belief(0.0).decide(5, LAYERS, tracks, current_key=0, refuted=refuted) == 1
+    assert _lapse_belief(0.3).decide(5, LAYERS, tracks, current_key=0, refuted=refuted) is None
+
+
+def test_target_tracks_reports_refutations_only_when_asked():
+    from osg.exploration.storey_belief import target_tracks
+
+    gone = _prior_track(0.2, c=(1.0, 3.9, 2.0))
+    gone.presence.n_missed = 3                       # withdrawn by misses
+    stopped = _prior_track(0.9, c=(2.0, 3.8, 2.0))
+    stopped.failed_attempts = 1                      # a failed stop
+    never = _prior_track(0.3, c=(3.0, 0.5, 2.0))
+    never.presence.n_missed = 0                      # low but never looked at
+    twin = _prior_track(0.9, c=(4.0, 3.9, 2.0))
+    twin.seen_live = True
+    layer = _Layer([gone, stopped, never, twin])
+    assert target_tracks(layer, "bowl") == [(3.9, pytest.approx(0.2)), (0.5, pytest.approx(0.3)),
+                                            (3.9, pytest.approx(0.9))]
+    lapse = {"bar": 0.45}
+    out = target_tracks(layer, "bowl", lapse=lapse)
+    assert sorted(lapse["refuted"]) == [3.8, 3.9]
+    assert [t[2] for t in out] == [False, False, True]

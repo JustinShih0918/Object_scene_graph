@@ -90,6 +90,12 @@ class PresenceConfig:
     # and no later detection restores it (L_min = -inf plus permanent
     # withdrawal). Off = the bounded filter every arm runs.
     absorbing: bool = False
+    # ABLATION (Stage 2, H1 "lowered only when it could have been seen"): false
+    # skips the size, depth-range, occlusion and depth-sample gates of the
+    # expectation channel, so every keyframe whose projection is in frame with
+    # no detection counts as a miss. The in-frame test and the recall model
+    # stay. True = the gated filter every arm runs.
+    visibility_gate: bool = True
     # JSONL of expectation features per keyframe, for scripts/fit_recall_model.py.
     log_path: str = ""
 

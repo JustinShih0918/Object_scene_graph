@@ -93,4 +93,5 @@ def build_presence_filter(cfg):
         log_path=pc.log_path,
         absorbing=bool(getattr(pc, "absorbing", False)),
         absorb_below_p=float(pc.min_presence),
+        visibility_gate=bool(getattr(pc, "visibility_gate", True)),
     )

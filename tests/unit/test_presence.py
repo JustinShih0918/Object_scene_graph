@@ -441,3 +441,29 @@ def test_one_vlm_absence_retires_a_track_where_one_detector_miss_does_not():
     pf.apply_reading(a, False, recall=0.8)              # detector silence
     pf.apply_reading(b, False, recall=0.9, q=0.2)       # VLM says bare
     assert a.presence.p > 0.45 > b.presence.p
+
+
+# -------------------------- ablation: scene_graph.presence.visibility_gate=false
+
+
+def test_without_the_visibility_gate_an_occluded_track_counts_as_a_miss():
+    """The H1 ablation: only 'in frame' is asked, so the surface 1 m in front
+    of the object no longer protects it."""
+    tr, f, pf = track(), frame(1.0), filt(visibility_gate=False)
+    before = tr.presence.log_odds
+    pf.update([tr], f, [])
+    assert tr.presence.log_odds == pytest.approx(before + NEG, abs=1e-12)
+    assert tr.presence.n_missed == 1
+
+
+def test_without_the_visibility_gate_range_and_size_do_not_veto():
+    assert filt(range_m=(0.4, 6.0), visibility_gate=False).expectation(
+        track(center=(0.0, 0.0, 12.0)), frame(20.0)) is not None
+    assert filt(min_area_px=1500.0, visibility_gate=False).expectation(
+        track(axes=(0.01, 0.01, 0.01)), frame(5.0)) is not None
+
+
+def test_without_the_visibility_gate_out_of_frame_still_says_nothing():
+    pf = filt(visibility_gate=False)
+    assert pf.expectation(track(center=(0.0, 0.0, -2.0)), frame(5.0)) is None
+    assert pf.expectation(track(center=(30.0, 0.0, 2.0)), frame(5.0)) is None

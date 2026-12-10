@@ -154,19 +154,32 @@ class StoreyBelief:
 
     # ----------------------------------------------------------- posterior
 
-    def posterior(self, layers, tracks: Iterable[Tuple[float, float]], current_key: int,
-                  semantic: Optional[Dict[int, float]] = None) -> dict:
+    def posterior(self, layers, tracks: Iterable[tuple], current_key: int,
+                  semantic: Optional[Dict[int, float]] = None,
+                  refuted: Optional[Iterable[float]] = None) -> dict:
         """The belief, and everything it was computed from.
 
-        `tracks` are `(centre_y, presence)` of the target-labelled tracks.
+        `tracks` are `(centre_y, presence)` of the target-labelled tracks, or
+        `(centre_y, presence, seen)` with `refuted`, the heights of this
+        episode's refutations (`target_tracks(..., lapse=)`). With
+        `storey_refute_discount` (eta) > 0 every unseen track on a storey
+        with r refutations weighs eta**r of its weight (Eq. 6).
         `semantic` is `{layer key: affinity mass}`, read only by the
         "semantic" chooser.
         """
         storeys, rep, free = self.storeys(layers)
+        eta = float(getattr(self.cfg, "storey_refute_discount", 0.0) or 0.0)
+        n_refuted = {k: 0 for k in storeys}
+        if eta > 0.0 and storeys:
+            for y in refuted or ():
+                n_refuted[self.storey_of_height(y, storeys)] += 1
         anchor_miss = {k: 1.0 for k in storeys}
-        for y, p in tracks:
+        for y, p, *rest in tracks:
             k = self.storey_of_height(y, storeys)
-            anchor_miss[k] *= 1.0 - float(np.clip(p, 0.0, 1.0))
+            p = float(np.clip(p, 0.0, 1.0))
+            if eta > 0.0 and n_refuted[k] and not (rest and rest[0]):
+                p *= eta ** n_refuted[k]
+            anchor_miss[k] *= 1.0 - p
         anchor = {k: 1.0 - v for k, v in anchor_miss.items()}
         mass = None
         if self.chooser == "semantic":
@@ -227,11 +240,13 @@ class StoreyBelief:
             "storeys": storeys,
             "current": rep.get(int(current_key), int(current_key)),
             "mass": mass,
+            "refuted": n_refuted if eta > 0.0 else None,
         }
 
     def decide(self, step: int, layers, tracks, current_key: int,
                detail: Optional[list] = None,
-               semantic: Optional[Dict[int, float]] = None) -> Optional[int]:
+               semantic: Optional[Dict[int, float]] = None,
+               refuted: Optional[Iterable[float]] = None) -> Optional[int]:
         """The LAYER KEY of the storey to ask for, or None to stay here.
 
         Asks once another storey's belief reaches `switch_ratio` times this
@@ -242,7 +257,9 @@ class StoreyBelief:
         `detail` (`target_tracks(..., detail=)`) is logged beside the round,
         and a change in it logs a round too; it is never read.
         """
-        post = self.posterior(layers, tracks, current_key, semantic=semantic)
+        tracks = list(tracks)
+        refuted = None if refuted is None else list(refuted)
+        post = self.posterior(layers, tracks, current_key, semantic=semantic, refuted=refuted)
         if self.chooser == "llm" and self.llm_ask is not None:
             if post["current"] != self._here:
                 self._here, self._here_since = post["current"], int(step)
@@ -250,7 +267,7 @@ class StoreyBelief:
             if answer is not None:
                 self._llm_choice = int(answer["key"])
                 self._llm_note = answer
-                post = self.posterior(layers, tracks, current_key, semantic=semantic)
+                post = self.posterior(layers, tracks, current_key, semantic=semantic, refuted=refuted)
         P, here = post["P"], post["current"]
         others = [k for k in P if k != here]
         choice = None
@@ -284,6 +301,8 @@ class StoreyBelief:
                 "cover": {str(k): round(float(v), 3) for k, v in post["cover"].items()},
                 "height": {str(k): round(float(v), 2) for k, v in post["storeys"].items()},
             })
+            if post.get("refuted"):
+                self.log[-1]["refuted"] = {str(k): int(v) for k, v in post["refuted"].items()}
             if post.get("mass") is not None:
                 self.log[-1]["mass"] = {str(k): round(float(v), 3) for k, v in post["mass"].items()}
             if self._llm_note is not None:
@@ -302,7 +321,7 @@ class StoreyBelief:
 
 def target_tracks(object_layer, target: str, max_rejections: int = 2,
                   rejection_discount: float = 0.3, retirement=None,
-                  detail: Optional[list] = None):
+                  detail: Optional[list] = None, lapse: Optional[dict] = None):
     """`(centre_y, weight)` of every live, target-labelled track.
 
     The weight is the chance the track is the target where it is: its
@@ -321,13 +340,30 @@ def target_tracks(object_layer, target: str, max_rejections: int = 2,
     presence, identity and detection evidence -- for the storey log
     (`exploration.storey_log_tracks`), so a different weighting can be
     replayed offline. Nothing reads it back.
+
+    With a `lapse` dict (`exploration.storey_refute_discount`, Eq. 6), each
+    tuple gains a third field, whether the track was seen live this episode,
+    and `lapse["refuted"]` lists the height of every refutation: a track with
+    a failed stop, or one withdrawn by misses (presence below `lapse["bar"]`
+    after at least one expected miss).
     """
     out = []
+    refuted = None
+    if lapse is not None:
+        refuted = lapse.setdefault("refuted", [])
+        bar = float(lapse.get("bar", 0.45))
     for track in object_layer.tracks():
         if not same_label(getattr(track, "label", ""), target):
             continue
         rejected = int(getattr(track, "identity_rejections", 0) or 0)
-        if int(getattr(track, "failed_attempts", 0) or 0) > 0 or rejected >= int(max_rejections):
+        failed = int(getattr(track, "failed_attempts", 0) or 0) > 0
+        if refuted is not None:
+            presence = getattr(track, "presence", None)
+            missed_out = (presence is not None and float(presence.p) < bar
+                          and int(getattr(presence, "n_missed", 0) or 0) > 0)
+            if failed or missed_out:
+                refuted.append(float(np.asarray(object_layer.center_of(track), dtype=float)[1]))
+        if failed or rejected >= int(max_rejections):
             continue
         if retirement is not None and retirement.twin(track):
             retirement.n_twins_dropped += 1
@@ -335,7 +371,11 @@ def target_tracks(object_layer, target: str, max_rejections: int = 2,
         centre = np.asarray(object_layer.center_of(track), dtype=float)
         presence = getattr(track, "presence", None)
         p = float(presence.p) if presence is not None else 0.5
-        out.append((float(centre[1]), p * float(rejection_discount) ** rejected))
+        weight = p * float(rejection_discount) ** rejected
+        if lapse is not None:
+            out.append((float(centre[1]), weight, bool(getattr(track, "seen_live", False))))
+        else:
+            out.append((float(centre[1]), weight))
         if detail is not None:
             vet = getattr(track, "live_vet_last", None)
             detail.append({
