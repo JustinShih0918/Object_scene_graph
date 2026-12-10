@@ -14,6 +14,134 @@ notice, and recover.
 
 ---
 
+## Three parts: perception, scene graph, memory
+
+![Perception, scene graph and memory, with navigation condensed](assets/architecture_zh.png)
+
+The system is three parts and a thin navigation layer on top. **Perception** turns each
+keyframe into detections. The **scene graph** puts them into one map per storey. **Memory**
+is what lets that map be wrong over time, be found out, and be revised. Navigation reads
+memory to decide where to go next, and what it sees on arrival goes back into memory as
+evidence. The figure (labels in Chinese; `scripts/render_architecture_zh.py`, see
+`docs/FIGURES.md`) is the two final arms as they run on `feat/model-slim` (5402b34): both
+`agent.policy: nav_agent` on the `pointnav` mover. The default composition
+(`configs/config.yaml`, ASCENT's control flow on HM3D ObjectNav) is a different policy and is
+not drawn.
+
+### Perception — `perception/`, `mapping/floors.py`
+
+Runs on keyframes: moved ≥ 0.25 m or turned ≥ 30°, which is nearly every step. The input is
+RGB-D at 1280×960, HFOV 79°, depth 0.5–5 m, with the camera pose from the simulator and the
+camera at 0.88 m.
+
+- **Detector.** YOLOE-11L-seg at imgsz 1280 (text encoder MobileCLIP-BLT) over a fixed
+  47-word vocabulary plus the target's name (`perception/vocabulary.py`), conf 0.3 (0.2 for
+  four small classes).
+- **Region proposals.** FastSAM-s + MobileCLIP-S2, only while the detector has never named the
+  target. The region most like the target phrase (cos ≥ 0.24) is handed on as an ordinary
+  target detection; a track built only from proposals needs 4 sightings at ≥ 0.28 before it
+  can become a goal (`perception/region_proposer.py`).
+- **Stairs and storey.** YOLOE's `stairs` masks become up-stair cells, depth points 0.35–4 m
+  below the floor down-stair cells (`mapping/stairs.py`), and the standing height says which
+  storey the agent is on (`mapping/floors.py`).
+- **Appearance check.** The proposal channel's MobileCLIP-S2 encoder has a second use, not a
+  second model: a track's crop scored against the query and a fixed list of confusers. It is
+  not called per frame; memory calls it — the v2 arm to vet prior tracks at load, a first
+  live commit and a STOP; the DualMap arm to order candidates. (The VLM that used to judge
+  arrivals was removed in 2026-11; this is not it.)
+
+### Scene graph — `objects/`, `mapping/`, `graph/`
+
+One per storey, updated every keyframe; it holds what is where, not how sure the agent is.
+
+- **Occupancy and frontiers.** 0.05 m cells, obstacles 0.15–1.5 m high, updated from depth on
+  every frame (`mapping/costmap.py`, `frontier.py`, one grid per storey in `floor_stack.py`).
+- **Object layer.** Masks → 3D points → tracks by association, each an ellipsoid with a fused
+  point cloud (`objects/object_layer.py`). The v2 arm runs the V0 settings, the DualMap arm R2.
+- **Hierarchy.** Floor → room → container → object (`graph/scene_graph.py`): rooms segmented
+  from the grid every 10th keyframe (`mapping/room_seg.py`), containers the surfaces that can
+  hold something (`graph/containers.py`), each object hung on its support.
+- **Stairs.** Up and down cells clustered into flights and marked traversable, a two-level
+  height map turned into a walkable stair route (`mapping/stair_route.py`), prior-map stairs
+  preferred (`mapping/portals.py`).
+
+### Memory — beliefs on the scene graph, the snapshot, the attempts
+
+What persists, and how evidence revises it. Every belief sits on a scene-graph node; the
+mechanisms section below is this part in detail.
+
+- **The snapshot.** Pass 1 maps the static layout and saves it (`graph/map_store.py`). On
+  Benchmark v2 ASCENT's policy drives and OSG's world model maps the same frames; on DualMap
+  our own `nav_agent` walks and the recording is replayed under the R2 object layer. Every
+  pass-2 episode reloads it (`eval/prior_map.py`; presence capped at p 0.82), and the objects
+  have since moved. On load the v2 arm vets every target-labelled prior track with the
+  appearance check; the DualMap arm revives crushed target-labelled prior tracks to p 0.5.
+- **Object: presence and identity** (`objects/presence.py`, `verification/absence.py`): a
+  sighting raises p; a miss lowers it only where the object would have been seen; otherwise
+  nothing moves. A track is a candidate at p ≥ 0.45 and fewer than two identity rejections.
+  Mechanisms 1, 2 and 4.
+- **Container: search belief** (`exploration/search_belief.py`, prior from `graph/priors.py`):
+  b = affinity × same-room ×4; a look that finds nothing multiplies b by (1 − d). Mechanism 3.
+- **Storey: storey belief** (`exploration/storey_belief.py`):
+  P_k ∝ (w·a_k + (1 − w)/K)·(1 − d·c_k), a_k from the presence of the target-labelled tracks
+  on k. Mechanism 5.
+- **Attempts** (`eval/attempts.py`): a failed STOP is one negative reading (r 0.9, q 0.2) and
+  one identity rejection on its track; the map is kept; at most three.
+
+### Navigation, condensed — `agent/`, `exploration/strategy.py`, `planning/`
+
+Reads memory every step and takes one of three goals:
+
+- a candidate → walk to a viewpoint it is visible from (ring 0.35–2.0 m) → STOP (v2: the
+  appearance check judges the approach's best sighting within 1.5 m; DualMap: stop on a live
+  sighting within 0.9 m, nudge when 0.85–1.6 m short); not seen on arrival → a close look →
+  absence evidence;
+- no candidate → container surfaces and frontiers in one order, b·d / c;
+- another storey at ≥ 1.8× this one → the stair mouth, then the stair route.
+
+A* on the storey's grid gives the next point, the frozen PointNav policy (depth + goal ρ, θ)
+drives to it: forward 0.25 m, turn 30°, look up/down, STOP.
+
+### The two final arms
+
+| | Benchmark v2 | DualMap's release |
+|---|---|---|
+| preset | `mfv2_osg_slim` | `dualmap_osg_slim` |
+| result | 135 / 219, seeds 42–44 (`outputs/mfv2_slim`) | 236 / 372, seeds 12–13 (`outputs/dmv2/dmSlim_s12`, `_s13`) |
+| step-for-step identical to | `mfv2_osg_vet_live_no_floor_llm` (all 219) | `dualmap_osg_nudge` / `dmFinal` (all 372) |
+| pass-1 map | ASCENT walks each static episode (1500 steps) and OSG's world model maps the same frames: `outputs/maps_v2_osg` + ASCENT obstacle maps `outputs/maps_v2_ascent` (union) | our own `nav_agent` walks each static target (500 steps); the recording replayed under the R2 object layer: `outputs/dmv2/maps_R2` |
+| object layer | V0 | R2 (`scene_graph.ellipsoid.*`, see `dualmap_osg_approach_stop.yaml`) |
+| on load | every target-labelled prior track vetted by MobileCLIP-S2 (`stop_gate_vet_prior`) | crushed target-labelled prior tracks revived to p 0.5 (`revive_prior_target`) |
+| commit | first live commit vetted once (`stop_gate_vet_live`) | candidates ordered by MobileCLIP-S2 appearance (`rank_candidates_by_appearance`) |
+| STOP | MobileCLIP-S2 gate on the approach's best sighting within 1.5 m (`stop_gate: clip`) | no gate; live stop at 0.9 m, nudge 0.85 m, stall 40, deadline sweep 150, last-step stop 1.5 m |
+| budget, success | 1000 steps; ≤ 1.0 m of the object horizontally and on its storey; 3 attempts | 500 steps; ≤ 1.0 m horizontally of any instance of the query; 3 attempts |
+
+What either arm loads in pass 2: YOLOE-11L-seg at imgsz 1280 (its text encoder is
+MobileCLIP-BLT), FastSAM-s and MobileCLIP-S2 (region proposals and the appearance check), and the
+frozen PointNav policy. No served model, no LLM (`llm: none`: the affinity prior reads its
+cache file and the table), no VLM. The storey LLM is gone from the v2 arm because it was
+worth nothing measurable (135 vs 136 of 219, +9 / −10) and its endpoint has answered 403
+since 2026-11-25. Pass 1 of Benchmark v2 is the only place the served ASCENT models (D-FINE,
+MobileSAM, RedNet, GroundingDINO, BLIP-2, RAM++, Places365) and an LLM ran; those maps are
+pinned and were not rebuilt for the model cleanup.
+
+Per call, one sim alone on the card (`outputs/fps_clean`: v2 on 00800 seed 42, DualMap on 00829 seed 12):
+
+| stage | v2 | DualMap |
+|---|---:|---:|
+| YOLOE-11L detector | 49 ms | 49 ms |
+| FastSAM-s + MobileCLIP-S2 proposals | 53 ms | 48 ms |
+| object layer | 59 ms | 191 ms |
+| occupancy grid | 24 ms | 25 ms |
+| scene graph (room segmentation, every 10th keyframe) | 21 ms (101 ms) | 22 ms (102 ms) |
+| control loop, simulator excluded | 261 ms (3.8 steps/s) | 415 ms (2.4 steps/s) |
+| end to end, simulator rendering included | 3.7 steps/s | 2.3 steps/s |
+
+The R2 object layer is what makes the DualMap arm slower; the timing reported in
+`outputs/mfv2_slim` itself ran three sims to a card and is not the one to quote.
+
+---
+
 ## One step
 
 `NavAgent.act(frame)` is the whole control loop, and it reads as its own summary:
@@ -35,6 +163,46 @@ Each line is one module. `nav_agent.py` owns the FSM state and nothing else.
 
 ## The module map
 
+Grouped by the three parts above, then navigation and the harness.
+
+**Perception**
+
+| module | owns |
+|---|---|
+| `perception/detector.py` | the detectors behind one interface: YOLOE (the final arms), the query-only YOLOE-11s and the served D-FINE (ASCENT arms) |
+| `perception/feature_encoder.py` | the MobileCLIP-S2 encoder that proposals and the appearance check share |
+| `perception/region_proposer.py` | region-proposal fusion: finds the target when the detector will not name it |
+| `perception/vocabulary.py` | which query strings the detector is asked about |
+
+**Scene graph**
+
+| module | owns |
+|---|---|
+| `graph/scene_graph.py`, `containers.py` | the floor → room → container → object hierarchy, as views over the object layer |
+| `mapping/costmap.py`, `frontier.py`, `room_seg.py` | occupancy, frontiers, rooms |
+| `objects/object_layer.py` | tracks, association, and the candidate gates |
+| `mapping/floors.py`, `floor_stack.py` | which storey the agent stands on; one occupancy grid per storey |
+| `mapping/stairs.py`, `portals.py` | where the agent can change storey, and where it can see another one |
+| `mapping/stair_route.py` | a walkable route up or down a staircase, one riser at a time |
+
+**Memory**
+
+| module | owns |
+|---|---|
+| `objects/presence.py` | is the object still at its mapped pose |
+| `verification/absence.py` | "I got there and it was not there", as evidence |
+| `exploration/search_belief.py` | `b(x)`, `d(x)`, and the inspection log that retires a searched surface |
+| `graph/priors.py` | affordance and affinity — which surfaces could hold this class |
+| `exploration/storey_belief.py` | which storey the object is on — track evidence against coverage (`exploration.storey_belief`) |
+| `exploration/storey_evidence.py` | the storey LLM's dossier: what the map says about the goal per storey and how it has held up (`exploration.floor_llm_prompt: evidence`) |
+| `agent/stop_gate.py` | a second opinion on *what* the agent stops at: MobileCLIP-S2's margin of the query over a fixed confuser list, on the prior map at load (`stop_gate_vet_prior`), on a first live commit (`stop_gate_vet_live`) and before a STOP (`stop_gate: clip`) — the Benchmark v2 arm |
+| `graph/map_store.py` | the snapshot pass 1 writes and pass 2 loads |
+| `eval/prior_map.py` | the two-pass protocol |
+| `eval/attempts.py` | several navigation attempts per query |
+| `pipeline/beliefs.py` | which belief models, with which constants |
+
+**Navigation**
+
 | module | owns |
 |---|---|
 | `agent/nav_agent.py` | the control loop and the FSM state (`state`, `_goal_xy`, `_current_path`, `_candidate_id`, `_target_obj_xy`, the deadline) |
@@ -45,35 +213,24 @@ Each line is one module. `nav_agent.py` owns the FSM state and nothing else.
 | `agent/climb.py` | the climb itself — a flight carrot, or a stair route followed step by step (`agent.climb_route`) |
 | `agent/close_look.py` | the close look at a surface — the frame an absence decision is allowed to rest on |
 | `exploration/strategy.py` | where to go next — frontiers and mapped surfaces under one index |
-| `exploration/search_belief.py` | `b(x)`, `d(x)`, and the inspection log that retires a searched surface |
 | `exploration/selector.py` | the frontier half of that index |
-| `exploration/storey_belief.py` | which storey the object is on — track evidence against coverage (`exploration.storey_belief`) |
-| `exploration/storey_evidence.py` | the storey LLM's dossier: what the map says about the goal per storey and how it has held up (`exploration.floor_llm_prompt: evidence`) |
-| `objects/presence.py` | is the object still at its mapped pose |
-| `objects/object_layer.py` | tracks, association, and the candidate gates |
-| `perception/region_proposer.py` | region-proposal fusion: finds the target when the detector will not name it |
-| `verification/absence.py` | "I got there and it was not there", as evidence |
-| `verification/verifier.py` | the VLM candidate gate (off in the Benchmark v2 and DualMap arms) |
-| `graph/priors.py` | affordance and affinity — which surfaces could hold this class |
-| `graph/map_store.py` | the snapshot pass 1 writes and pass 2 loads |
-| `mapping/floors.py`, `floor_stack.py` | which storey the agent stands on; one occupancy grid per storey |
-| `mapping/stairs.py`, `portals.py` | where the agent can change storey, and where it can see another one |
-| `mapping/stair_route.py` | a walkable route up or down a staircase, one riser at a time |
 | `planning/creep.py` | the approach's last metre, turned toward the goal (`agent.approach_creep_steer_deg`) |
+| `verification/verifier.py` | the VLM candidate gate (off in the Benchmark v2 and DualMap arms) |
+
+**Plumbing and evaluation**
+
+| module | owns |
+|---|---|
 | `pipeline/components.py` | which detector, scorer, verifier, benchmark |
-| `pipeline/beliefs.py` | which belief models, with which constants |
-| `perception/vocabulary.py` | which query strings the detector is asked about |
 | `eval/runner.py` | build the stack, drive every episode, summarise |
 | `eval/episode.py` | one episode start to STOP |
-| `eval/attempts.py` | several navigation attempts per query |
-| `eval/prior_map.py` | the two-pass protocol |
 | `eval/instruments.py` | ground truth, on the runner's side of the wall |
 | `eval/record.py` | the fields of `episodes.jsonl` (90, pinned by `test_episode_record_schema`) |
 | `ros2/` | the real robot: sensor data in, a Nav2 goal out (`docs/ROS2.md`) |
 
 ---
 
-## The mechanisms
+## The mechanisms — memory in detail
 
 ### 1. Presence — is it still there?
 
@@ -186,6 +343,10 @@ The floor was the bug, and an instructive one: `max(exp(-d/L), floor)` does not
 *mix* two hypotheses, it **clips**. Every candidate past `L·ln(1/floor)` gets
 exactly the same prior, so the whole far field ties and its order collapses to
 track id — precisely the regime a cross-anchor move lives in.
+
+The final arms do not run this proximity: `osg_unified_pipeline` sets `L` to 100 m
+(`exploration.search_proximity_len_m`), which is flat across a building, so the order
+there is affinity with the same-room bonus (×4, `exploration.search_same_room_bonus`).
 
 **Ordering and scale are different decisions.** `affinity × proximity` is a
 relative score, never a calibrated probability, and its magnitude depends on how
@@ -306,12 +467,14 @@ mechanism flag, and a dataset preset adds only what to load (`docs/UNIFIED_PIPEL
 
 | benchmark | preset | success |
 |---|---|---|
-| DualMap's release, 00829 / 00848 / 00880 — 79 static, 54 in-anchor, 53 cross-anchor | `dualmap_osg_unified` | within 1 m horizontally of any instance of the query, ≤ 3 attempts (`eval/dualmap_release.py`) |
-| multi-floor cross-anchor, 5 scenes, 25 episodes | `mf5_osg_on_ascent_map` (the paper's arm), `mf5_osg_unified` | the same 1 m rule (`ycb.score_by_object_distance`) |
+| DualMap's release, 00829 / 00848 / 00880 — 79 static, 54 in-anchor, 53 cross-anchor | `dualmap_osg_slim` (final; 236 / 372 over seeds 12–13); `dualmap_osg_unified` was the ICRA arm | within 1 m horizontally of any instance of the query, ≤ 3 attempts (`eval/dualmap_release.py`) |
+| Benchmark v2, 5 multi-floor scenes, 73 episodes a seed (`docs/BENCHMARK_V2.md`) | `mfv2_osg_slim` (final; 135 / 219 over seeds 42–44) | ≤ 1.0 m of the object horizontally and on its storey, ≤ 3 attempts |
+| multi-floor cross-anchor, 5 scenes, 25 episodes (the ICRA set, superseded by v2) | `mf5_osg_on_ascent_map`, `mf5_osg_unified` | the same 1 m rule (`ycb.score_by_object_distance`) |
 | authored, 15 scenes | `ycb15_osg_unified` | the same 1 m rule |
 
-The paper's tables and the run behind each number are `docs/PAPER.md` Appendix B; whether
-they re-derive on the current tree is `docs/CROSS_ANCHOR_REPRODUCTION.md`.
+The final arms are the section at the top of this document. The ICRA paper's tables and
+the run behind each number are `docs/PAPER.md` Appendix B; whether they re-derive on the
+current tree is `docs/CROSS_ANCHOR_REPRODUCTION.md`.
 
 The rule matters more than any mechanism. The earlier authored benchmark scored geodesic
 distance to a goal *viewpoint*, sampled on rings out to 2.0 m — an effective tolerance of
@@ -415,7 +578,8 @@ explicit A/B:
 ```
 scene_graph.presence.enabled=true          the belief filter
 exploration.search_posterior=true          surfaces compete with frontiers
-exploration.affinity_llm=true              LLM priors for classes the table lacks
+exploration.affinity_llm=true              LLM priors for classes the table lacks (the final
+                                           arms run `llm: none`: answered from the cache file)
 eval.attempts=3                            DualMap's protocol
 ycb.map_in=<dir>                           start from a stale map
 ```

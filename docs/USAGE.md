@@ -1,11 +1,25 @@
 # How to run OSG's ObjectNav pipeline
 
-The default configuration is the S71 arm: ASCENT's control flow
-(`src/navigation/`) on ASCENT's served perception models, sensor-only, on the
-frozen PointNav mover. On the 100-episode HM3D v1 split `scenes20_ep0to4` it
-scores **63.0% SR / 0.36 SPL**; native ASCENT on the same episodes scores
-65.0% / 0.36 (`docs/history/AB_RESULTS.md`, S71). Everything below runs inside the
-`nav` container (see `README.md` → Quick start for building it).
+The default configuration (`configs/config.yaml`) is ASCENT's control flow
+(`src/navigation/`), sensor-only, on the frozen PointNav mover, plus the storey
+belief and climb check of S83–S86 and the on-stairs heading memory of S87, without
+ASCENT's LLM frontier ranker, RAM++ and Places365 (S89). Since 2026-11-30 its target
+and stair detector is a local YOLOE-11s (`detector: yoloe_query`), so the one served
+model it calls is BLIP-2 (value map and commit gate). Its last measured numbers were
+on ASCENT's served detectors (D-FINE + MobileSAM, GroundingDINO for stairs; kept by
+`+experiment=objsearch_no_llm`): 70/100 on the HM3D v1 split `scenes20_ep0to4`, 62 on
+the held-out `scenes20_ep5to9` (`docs/history/AB_RESULTS.md`, S85–S89). The YOLOE
+default has not been scored on HM3D: the ObjectNav val split is not on the machine
+that made the swap. Without any addition it is the S71 arm, `+experiment=ascentnav`
+(63.0% SR / 0.36 SPL; native ASCENT on the same episodes 65.0% / 0.36).
+
+This is not the paper's system. The two final arms, `mfv2_osg_slim` (Benchmark v2) and
+`dualmap_osg_slim` (DualMap's release), run OSG's own `nav_agent` policy with no served
+model and no language model; `docs/ARCHITECTURE.md` opens with their diagram and
+`docs/BENCHMARK_V2.md` / `docs/DUALMAP_OFFICIAL_RERUN.md` with how to run them.
+
+Everything below runs inside the `nav` container (see `README.md` → Quick start for
+building it).
 
 ## 1. One-time setup
 
@@ -27,9 +41,14 @@ habitat-sim cannot share an interpreter.
 ## 2. Start the model servers
 
 ```bash
-bash scripts/serve_perception.sh          # tmux session `osg_models`, five windows
+bash scripts/serve_perception.sh          # tmux session `osg_models`: BLIP-2 only, all the default calls
+bash scripts/serve_perception.sh --all    # all five, for presets on ASCENT's served detectors
 bash scripts/serve_perception.sh --stop
 ```
+
+`--all` is for what was measured on the served stack: `ascentnav` and every preset built
+on it (ASCENT's baselines, the pass-1 mapping runs), the objsearch ladder, `nav2_habitat`.
+A run probes only the servers its config selects.
 
 | window | port | role in the pipeline |
 |---|---|---|
@@ -58,7 +77,7 @@ like a bad algorithm.
 ## 3. Run an evaluation
 
 ```bash
-python scripts/run_eval.py                                   # the default: 100 episodes, ~3.5 h
+python scripts/run_eval.py                                   # the default: 100 episodes
 python scripts/run_eval.py output_dir=outputs/my_run         # name the run
 python scripts/run_eval.py eval.behaviour_log=true           # + per-step trace for the comparison script
 python scripts/run_eval.py eval.num_episodes=3               # smoke
@@ -77,8 +96,9 @@ than looping on a real fault. `--status` reports what is left. It is a process
 in this container, so it does **not** survive a container restart or a session
 teardown — run it again afterwards and it picks up where the record left off.
 
-`+experiment=ascentnav` names the default explicitly and composes to the
-identical config (pinned by `tests/unit/golden/experiment_fingerprints.json`).
+`+experiment=ascentnav` is the S71 arm, the default without the S83–S89 additions and on
+ASCENT's served detectors; `+experiment=objsearch_no_llm` is the default's control flow on
+those served detectors. Both are pinned by `tests/unit/golden/experiment_fingerprints.json`.
 
 Outputs, under `output_dir`:
 

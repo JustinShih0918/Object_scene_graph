@@ -278,7 +278,15 @@ distance of the DualMap trials on disk from that module.
 
 Our numbers on it:
 
-- the paper's arm, `dualmap_osg_unified`: `docs/PAPER.md` Table I and Appendix B; whether it
+- the final arm, `dualmap_osg_slim` (= `dualmap_osg_nudge` on `llm: none`; diagram and what
+  it loads: the top of `docs/ARCHITECTURE.md`): **236 / 372** over seeds 12–13 (static 104,
+  in-anchor 73, cross-anchor 59; `outputs/dmv2/dmSlim_s12`, `_s13`, every trial
+  step-for-step identical to `dmFinal`), against DualMap's re-run 198 on the same trials,
+  paired 77 / 39. Held-out seed 14 (`dualmap_osg_nudge`): 116 / 186 against DualMap's 105.
+  The switches that took it there (stop rules, prior-target revive, appearance ranking,
+  the nudge) carry their measurements in their config comments; commits 93b1379 and
+  2f4cfd3;
+- the ICRA paper's arm, `dualmap_osg_unified`: `docs/PAPER.md` Table I and Appendix B; whether it
   re-derives today: `docs/CROSS_ANCHOR_REPRODUCTION.md`;
 - the September arms before it (`dualmap_protocol_osg` at 37.6% overall, then the tight
   ring), their gap analysis against DualMap, and the rescoring of the old authored-benchmark

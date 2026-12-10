@@ -13,9 +13,9 @@ date (superseded, never run) also say so at the top.
 | doc | what it is |
 |---|---|
 | [PAPER.md](PAPER.md) | The ICRA 2027 submission in full, plus a paper→code map and a number→run provenance table. **The system is MD-SG in the paper and OSG in the code.** |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The OSG pipeline module by module, the four belief mechanisms, why each constant is what it is, and the known limitations. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The system in three parts — perception, scene graph, memory — with navigation condensed, in one diagram; the two final arms (what each loads, how they differ, per-stage timing); the modules grouped by part; the memory mechanisms in detail, why each constant is what it is, and the known limitations. |
 | [SETUP.md](SETUP.md) | Clone with submodules, `docker/.env`, weights, the two conda envs. |
-| [USAGE.md](USAGE.md) | How to run the pipeline, and what the default arm scores. |
+| [USAGE.md](USAGE.md) | How to run the default (HM3D ObjectNav) arm, which model servers it needs, and what it last scored. |
 
 ## Measuring it
 

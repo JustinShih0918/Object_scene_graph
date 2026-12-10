@@ -118,3 +118,20 @@ object's label, 52 are not the object (offline, `stop_gate_vet_prior`'s measurem
 static episode starting on the other storey often commits first to one of those on its
 start storey -- 4 of 17 such OSG episodes succeeded on seed 42, against 11 of 11 starting
 on the object's storey -- which is what `mfv2_osg_gate2_vet` addresses.
+
+## The arm that runs it
+
+`mfv2_osg_slim`: the final arm (`osg_landing_vet_live`) without the storey LLM, on
+`llm: none`, so pass 2 calls no LLM, VLM or served model. It loads YOLOE-11L-seg at
+imgsz 1280, FastSAM-s and MobileCLIP-S2 (region proposals and the vetting/STOP gate),
+and the PointNav policy; `docs/ARCHITECTURE.md` opens with its diagram.
+
+```bash
+bash scripts/run_mfv2.sh osg_slim 42        # one seed; 43 and 44 complete the 219
+```
+
+Measured on `feat/model-slim` (outputs/mfv2_slim/slim_s42-44): **135 / 219**, every
+episode step-for-step identical to `mfv2_osg_vet_live_no_floor_llm` (same steps,
+attempts and goal commits; `outputs/mfv2_slim/slim_cmp.py`). Against the arm with the
+storey LLM, 136 / 219: +9 / −10, sign test p 1.0. Seeds 45–47 are held out until the
+method is frozen.

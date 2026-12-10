@@ -14,6 +14,7 @@ clean of `outputs/`.
 | [Teaser](#teaser) | `render_teaser.py`, `render_teaser_floor_assets.py` |
 | [Teaser scene](#teaser-scene) | `render_scene_graph_multifloor.py`, `render_teaser_scene.py` |
 | [Full pipeline](#full-pipeline) | `render_full_pipeline.py` |
+| [Architecture, final arms (zh)](#architecture-final-arms-zh) | `render_architecture_zh.py` |
 | [Presence belief](#presence-belief) | `render_presence_belief.py` |
 | [Presence on a real view](#presence-on-a-real-view) | `render_presence_view.py` |
 | [Search and floor decision](#search-and-floor-decision) | `render_search_floor_decision.py` |
@@ -392,3 +393,31 @@ Suggested LaTeX caption:
 ```
 
 The backgrounds and target meshes are direct orthographic renders of scene `00873-bxsVRursffK`, layout index 1. The rings, arrows, and text are explanatory overlays. Cross-floor is a subset of the cross-anchor condition in the authored benchmark; it is shown separately to make the storey change legible.
+
+---
+
+## Architecture, final arms (zh)
+
+Not a paper figure: the diagram `docs/ARCHITECTURE.md` opens with, labels in Chinese.
+The system in three parts — 感知 perception, 場景圖 scene graph, 記憶 memory — with
+navigation condensed to one strip below them, for the two final arms as they run on
+`feat/model-slim` (5402b34), `mfv2_osg_slim` and `dualmap_osg_slim`. Arrows: perception →
+scene graph (detections, masks, depth points, storey) → memory (tracks, containers,
+storeys); memory → scene graph (the pass-1 map loaded at the start of an episode); memory →
+navigation (candidates, search targets, the storey to go to); navigation → memory (what was
+or was not seen, a failed attempt); navigation → perception (the action, the next frame).
+Teal marks the beliefs that evidence revises; a blue `v2` / orange `DM` chip marks what
+one arm only runs. The ms tags are per-call means from `outputs/fps_clean` (one sim alone
+on the card).
+
+Provenance: every label was read off the composed presets, the code they select, and
+the runs `outputs/mfv2_slim`, `outputs/dmv2/dmSlim_s12|13`, `outputs/fps_clean`,
+`outputs/prior_v2` (Benchmark v2 pass 1) and `outputs/dmv2/pass1_runs` (DualMap pass 1).
+It is a transcription: when a final arm changes, edit the labels.
+
+```bash
+python3 scripts/render_architecture_zh.py --docs   # docs/figures/architecture_zh.{png,pdf,svg} + docs/assets/architecture_zh.png
+```
+
+It needs Noto Sans TC in `data/fonts/` (download command in the script's docstring)
+and refuses to save if any label spills out of its box.
