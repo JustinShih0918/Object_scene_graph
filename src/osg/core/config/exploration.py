@@ -220,6 +220,11 @@ class ExplorationConfig:
     # (osg_landing_vet_live, 3 seeds), yet all weigh their presence (~0.8-0.95).
     # Logging only; no decision reads it.
     storey_log_tracks: bool = False
+    # Stage 2 planned tests (exploration/storey_belief.py): "belief" = Eq. 5;
+    # "semantic" swaps only the anchor term for each storey's affinity mass
+    # (sum of the surfaces' b(x), peak-normalised), coverage and the switch
+    # rule unchanged; "oracle" = the true storey (privileged ceiling).
+    storey_chooser: str = "belief"
     storey_block_m: float = 0.5
     # Belief carried by the single most plausible mapped surface. The candidate
     # priors are affinity x proximity normalised so the best of them equals this,

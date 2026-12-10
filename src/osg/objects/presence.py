@@ -45,6 +45,9 @@ class PresenceState:
     last_absent_kf: Optional[int] = None
     n_expected: int = 0  # keyframes this belief actually rests on
     n_missed: int = 0
+    # Set only under `absorbing` (an ablation): the belief fell below the
+    # candidacy bar once and is held there for the rest of the episode.
+    withdrawn: bool = False
 
     @property
     def p(self) -> float:
@@ -126,6 +129,8 @@ class PresenceFilter:
         max_tracks: int = 64,
         z_overlap_iou: float = 0.05,
         log_path: str = "",
+        absorbing: bool = False,
+        absorb_below_p: float = 0.45,
     ) -> None:
         self.recall = recall or RecallModel()
         self.q = float(q_false_alarm)
@@ -152,9 +157,28 @@ class PresenceFilter:
         self.max_tracks = int(max_tracks)
         self.z_overlap_iou = float(z_overlap_iou)
         self.log_path = str(log_path)
+        # The ABSORBING ablation (`scene_graph.presence.absorbing`): the first time
+        # a belief is below `absorb_below_p` (the candidacy bar) the track is
+        # withdrawn -- held at the floor, deaf to every later reading, so no
+        # detection restores it. It is the bounded filter's opposite, there to
+        # measure what "never absorbing" is worth. Off, nothing below changes.
+        self.absorbing = bool(absorbing)
+        self.absorb_below_p = float(absorb_below_p)
+        self.n_withdrawn = 0
         self.n_expected = 0
         self.n_negative = 0
         self.n_positive = 0
+
+    def _absorbed(self, state: PresenceState) -> bool:
+        """True when `state` is (or has just become) withdrawn."""
+        if not self.absorbing:
+            return False
+        if not state.withdrawn and state.p < self.absorb_below_p:
+            state.withdrawn = True
+            self.n_withdrawn += 1
+        if state.withdrawn:
+            state.log_odds = -self.l_clamp
+        return state.withdrawn
 
     # ------------------------------------------------------------- geometry
 
@@ -340,6 +364,8 @@ class PresenceFilter:
         rows = []
         for track, proj in projections:
             state = track.presence
+            if self._absorbed(state):
+                continue
             exp = self.expectation(track, frame, ellipse=proj)
             detected = track.id in seen
             if exp is not None:
@@ -360,6 +386,7 @@ class PresenceFilter:
             state.log_odds = float(
                 np.clip(state.log_odds, -self.l_clamp, self.l_clamp_pos)
             )
+            self._absorbed(state)
 
             if self.log_path and exp is not None:
                 rows.append(
@@ -391,6 +418,8 @@ class PresenceFilter:
         Returns the new probability.
         """
         state = track.presence
+        if self._absorbed(state):
+            return state.p
         r = float(np.clip(recall, 1e-3, 1.0 - 1e-3))
         q_eff = float(np.clip(self.q if q is None else q, 1e-4, 1.0 - 1e-3))
         if detected:
@@ -404,6 +433,7 @@ class PresenceFilter:
         state.log_odds = float(
             np.clip(state.log_odds, -self.l_clamp, self.l_clamp_pos)
         )
+        self._absorbed(state)
         return state.p
 
     def _log(self, rows: List[dict]) -> None:

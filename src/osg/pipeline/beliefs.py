@@ -91,4 +91,6 @@ def build_presence_filter(cfg):
         max_tracks=pc.max_tracks,
         z_overlap_iou=pc.z_overlap_iou,
         log_path=pc.log_path,
+        absorbing=bool(getattr(pc, "absorbing", False)),
+        absorb_below_p=float(pc.min_presence),
     )

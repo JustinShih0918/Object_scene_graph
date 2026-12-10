@@ -79,6 +79,33 @@ def fit_logistic(X: np.ndarray, y: np.ndarray, ridge: float = 1e-3, iters: int =
     return w
 
 
+#: The sign each weight must have for recall to move the way physics says it
+#: does: up with apparent size, down with range, up as the view turns head-on.
+#: 0 = unconstrained (the bias).
+MONOTONE_SIGNS = (0, +1, -1, +1)
+
+
+def fit_monotone(X: np.ndarray, y: np.ndarray, signs=MONOTONE_SIGNS, ridge: float = 1e-3) -> np.ndarray:
+    """`fit_logistic` with each weight held to its physical sign: a weight that
+    comes out the wrong way is pinned at 0 and the rest refitted, until none
+    does (an active-set fit; with four features it ends in at most three
+    rounds). The unconstrained fit on the logged run had recall RISING with
+    range and FALLING head-on -- the labels confound detector misses with
+    tracks whose object is not there -- so the constraint is what keeps a far,
+    oblique miss from counting as more evidence than a close, square one."""
+    active = [i for i in range(X.shape[1])]
+    while True:
+        w_sub = fit_logistic(X[:, active], y, ridge=ridge)
+        w = np.zeros(X.shape[1])
+        w[active] = w_sub
+        wrong = [i for i in active if signs[i] != 0 and np.sign(w[i]) not in (0, signs[i])]
+        if not wrong:
+            return w
+        # Drop the most-violating one and refit.
+        worst = max(wrong, key=lambda i: abs(w[i]))
+        active.remove(worst)
+
+
 def calibration(X: np.ndarray, y: np.ndarray, w: np.ndarray, bins: int = 8) -> str:
     """Reliability table: predicted vs observed. This is what makes the negative
     updates defensible -- if the two columns diverge, the filter is mis-sizing
@@ -105,6 +132,8 @@ def main() -> None:
     ap.add_argument("-o", "--out", type=Path, required=True)
     ap.add_argument("--min-rows", type=int, default=200,
                     help="refuse to fit on too little evidence")
+    ap.add_argument("--monotone", action="store_true",
+                    help="hold each weight to its physical sign (MONOTONE_SIGNS)")
     args = ap.parse_args()
 
     X, y, labels = load_rows(args.log)
@@ -119,8 +148,8 @@ def main() -> None:
             "every row has the same outcome; nothing to fit -- keep the constant"
         )
 
-    w = fit_logistic(X, y)
-    print("weights:")
+    w = fit_monotone(X, y) if args.monotone else fit_logistic(X, y)
+    print("weights" + (" (monotone)" if args.monotone else "") + ":")
     for name, value in zip(FEATURES, w):
         print(f"  {name:>14} {value:+.4f}")
     print("calibration:")
@@ -130,7 +159,8 @@ def main() -> None:
     args.out.write_text(
         json.dumps(
             {"features": list(FEATURES), "weights": [float(v) for v in w],
-             "n_rows": int(len(y)), "detection_rate": float(y.mean())},
+             "n_rows": int(len(y)), "detection_rate": float(y.mean()),
+             "monotone": bool(args.monotone)},
             indent=2,
         ),
         encoding="utf-8",

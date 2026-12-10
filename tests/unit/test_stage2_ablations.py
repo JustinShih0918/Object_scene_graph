@@ -1,0 +1,210 @@
+"""The Stage 2 planned tests' switches, each OFF by default.
+
+* `scene_graph.presence.absorbing`: a belief that falls below the candidacy bar
+  is withdrawn and no later reading restores it (the bounded filter's opposite);
+* `exploration.storey_chooser`: "semantic" swaps only Eq. 5's anchor term for a
+  storey's affinity mass, "oracle" puts all belief on the true storey;
+* `ycb.return_after_absence`: the target is put back at its remembered pose once
+  the agent has given up on it there, out of view;
+* `fit_recall_model.py --monotone`: recall held to fall with range.
+"""
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from osg.exploration.storey_belief import StoreyBelief
+from osg.mapping.costmap import FREE, Costmap2D
+from osg.objects.presence import PresenceFilter, PresenceState
+
+
+# ----------------------------------------------------------------- absorbing
+
+def _track():
+    return SimpleNamespace(presence=PresenceState(log_odds=1.5))
+
+
+def test_bounded_filter_restores_a_disbelieved_track():
+    pf = PresenceFilter()
+    t = _track()
+    for _ in range(3):
+        pf.apply_reading(t, detected=False, recall=0.8)
+    assert t.presence.p < 0.45
+    for _ in range(2):
+        pf.apply_reading(t, detected=True, recall=0.8)
+    assert t.presence.p > 0.45
+    assert not t.presence.withdrawn
+
+
+def test_absorbing_filter_withdraws_below_the_bar_for_good():
+    pf = PresenceFilter(absorbing=True, absorb_below_p=0.45)
+    t = _track()
+    pf.apply_reading(t, detected=False, recall=0.8)
+    assert 0.45 < t.presence.p < 0.5          # one close look: still a candidate
+    assert not t.presence.withdrawn
+    pf.apply_reading(t, detected=False, recall=0.8)
+    assert t.presence.withdrawn and pf.n_withdrawn == 1
+    for _ in range(5):
+        pf.apply_reading(t, detected=True, recall=0.95)
+    assert t.presence.p < 0.01                 # no detection brings it back
+    assert pf.n_withdrawn == 1
+
+
+def test_a_belief_pushed_under_the_bar_elsewhere_is_withdrawn_at_the_next_reading():
+    pf = PresenceFilter(absorbing=True, absorb_below_p=0.45)
+    t = _track()
+    t.presence.log_odds = -0.3                 # e.g. a gate verdict wrote it directly
+    pf.apply_reading(t, detected=True, recall=0.95)
+    assert t.presence.withdrawn and t.presence.p < 0.01
+
+
+# ------------------------------------------------------------ storey chooser
+
+def _floor(free_m: float) -> Costmap2D:
+    cm = Costmap2D(resolution=0.1, size_m=20.0)
+    n = int(free_m / 0.1)
+    c = cm.grid.shape[0] // 2
+    cm.grid[c - n // 2:c + n // 2, c - n // 2:c + n // 2] = FREE
+    return cm
+
+
+def _belief(chooser: str) -> StoreyBelief:
+    cfg = SimpleNamespace(storey_anchor_weight=0.8, storey_detect_prob=0.85,
+                          storey_switch_ratio=1.8, storey_cover_radius_m=2.0,
+                          storey_block_m=0.5, storey_chooser=chooser)
+    return StoreyBelief(cfg, new_level_m=1.8, stats={})
+
+
+LAYERS = {0: (0.16, _floor(10.0)), 1: (3.16, _floor(10.0))}
+
+
+def test_belief_is_the_default_and_unknown_choosers_are_refused():
+    assert _belief("belief").chooser == "belief"
+    with pytest.raises(ValueError):
+        _belief("llm")
+
+
+def test_semantic_chooser_ignores_the_target_tracks():
+    b = _belief("semantic")
+    # A remembered target on storey 1 would pull the evidence chooser up at once;
+    # the semantic one sees only the surfaces' mass (storey 0 holds twice as much).
+    post = b.posterior(LAYERS, [(3.9, 0.82)], current_key=0, semantic={0: 10.0, 1: 5.0})
+    assert post["anchor"] == {0: 1.0, 1: 0.5}
+    assert post["mass"] == {0: 10.0, 1: 5.0}
+    assert b.decide(3, LAYERS, [(3.9, 0.82)], current_key=0, semantic={0: 10.0, 1: 5.0}) is None
+    assert b.log[-1]["mass"] == {"0": 10.0, "1": 5.0}
+
+
+def test_semantic_chooser_sends_the_agent_to_a_storey_rich_in_affordances():
+    b = _belief("semantic")
+    assert b.decide(3, LAYERS, [], current_key=1, semantic={0: 10.0, 1: 0.5}) == 0
+
+
+def test_oracle_chooser_asks_for_the_true_storey_and_never_leaves_it():
+    b = _belief("oracle")
+    b.oracle_y = 3.9
+    assert b.decide(1, LAYERS, [(0.9, 0.82)], current_key=0) == 1
+    assert b.decide(2, LAYERS, [(0.9, 0.82)], current_key=1) is None
+
+
+def test_oracle_without_a_height_falls_back_to_the_evidence():
+    b = _belief("oracle")
+    assert b.decide(1, LAYERS, [(3.9, 0.82)], current_key=0) == 1
+
+
+# ------------------------------------------------------------ return scenario
+
+class _Env:
+    def __init__(self, prior):
+        self._prior = np.asarray(prior, float)
+        self.in_view = False
+        self.returned = 0
+
+    def prior_position(self):
+        return self._prior
+
+    def position_in_view(self, frame, position):
+        return self.in_view
+
+    def return_target(self, block_m=0.25):
+        self.returned += 1
+        return True
+
+
+class _Layer:
+    def __init__(self, tracks):
+        self._tracks = tracks
+
+    def tracks(self):
+        return self._tracks
+
+    def center_of(self, track):
+        return track.c
+
+
+def _cfg_return():
+    return SimpleNamespace(
+        ycb=SimpleNamespace(return_track_radius_m=1.0, return_block_m=0.25),
+        scene_graph=SimpleNamespace(presence=SimpleNamespace(min_presence=0.45,
+                                                             max_identity_rejections=2)))
+
+
+def _prior_track(p, c=(1.0, 0.9, 2.0), label="bowl"):
+    return SimpleNamespace(label=label, from_prior=True, c=np.asarray(c, float),
+                           presence=SimpleNamespace(p=p), identity_rejections=0,
+                           failed_attempts=0)
+
+
+def test_the_object_returns_only_once_given_up_and_out_of_view():
+    from osg.eval.return_scenario import ReturnTrigger
+
+    env = _Env((1.2, 0.9, 2.1))
+    t = _prior_track(0.82)
+    agent = SimpleNamespace(object_layer=_Layer([t, _prior_track(0.9, label="mug")]))
+    trig = ReturnTrigger(_cfg_return(), env, "bowl")
+    trig.step(agent, None, 10)
+    assert env.returned == 0 and trig.armed_at is None
+    t.presence.p = 0.3
+    env.in_view = True
+    trig.step(agent, None, 11)
+    assert env.returned == 0 and trig.armed_at == 11      # given up, but in view
+    env.in_view = False
+    trig.step(agent, None, 12)
+    trig.step(agent, None, 13)
+    assert env.returned == 1 and trig.done
+    assert trig.summary() == {"armed_at": 11, "prior_tracks_near": 1}
+
+
+def test_no_return_when_the_map_never_held_it_there():
+    from osg.eval.return_scenario import ReturnTrigger
+
+    env = _Env((1.2, 0.9, 2.1))
+    far = _prior_track(0.1, c=(5.0, 0.9, 5.0))
+    trig = ReturnTrigger(_cfg_return(), env, "bowl")
+    trig.step(SimpleNamespace(object_layer=_Layer([far])), None, 5)
+    assert env.returned == 0 and not trig.done
+
+
+# ------------------------------------------------------------- monotone recall
+
+def test_monotone_fit_never_lets_recall_rise_with_range():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    fit = importlib.import_module("fit_recall_model")
+    rng = np.random.default_rng(0)
+    n = 3000
+    la, d, c = rng.uniform(7, 11, n), rng.uniform(0.5, 6, n), rng.uniform(0.2, 1, n)
+    X = np.c_[np.ones(n), la, d, c]
+    # Labels built the wrong way round, as the logged run's were.
+    y = (rng.random(n) < 1 / (1 + np.exp(-(-3 + 0.3 * la + 0.6 * d - 2 * c)))).astype(float)
+    free = fit.fit_logistic(X, y)
+    mono = fit.fit_monotone(X, y)
+    assert free[2] > 0 and free[3] < 0
+    assert mono[2] <= 0 and mono[3] >= 0 and mono[1] >= 0
+    # Data that already obeys the signs is fitted exactly as before.
+    y_ok = (rng.random(n) < 1 / (1 + np.exp(-(-6 + 0.8 * la - 0.5 * d + 1.0 * c)))).astype(float)
+    assert np.allclose(fit.fit_monotone(X, y_ok), fit.fit_logistic(X, y_ok))

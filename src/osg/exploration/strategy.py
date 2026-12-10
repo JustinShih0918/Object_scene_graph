@@ -36,7 +36,7 @@ from ..mapping.costmap import PLANE, Costmap2D, nearest_free_xy
 from ..mapping.frontier import Frontier, FrontierExtractor
 from ..objects.retirement import Retirement
 from ..planning.controller import TURN_LEFT, TURN_RIGHT, _wrap, agent_heading
-from .search_belief import InspectionLog, build_container_candidates, select_candidate
+from .search_belief import InspectionLog, build_container_candidates, container_prior, select_candidate
 from .storey_belief import StoreyBelief, target_tracks
 from ..core.labels import normalize_label, same_label
 from .selector import frontier_goal_xy, select_frontier
@@ -184,6 +184,7 @@ class ExplorationStrategy:
 
     def reset(self) -> None:
         self.current_frontier: Optional[Frontier] = None
+        self._semantic_cache: Dict[int, list] = {}  # storey_chooser=semantic, per episode
         # Location-keyed blacklist: frontier ids are reassigned on every
         # extraction, so blocking must be spatial to persist. [(xy, until, floor)]
         self._blocked_pts: list = []
@@ -362,6 +363,8 @@ class ExplorationStrategy:
                                       self.cfg, "storey_rejection_discount", 0.3)),
                                   retirement=retirement, detail=detail),
                     world.floor_id, detail=detail,
+                    semantic=(self._semantic_storey_mass(world)
+                              if self.storey_belief.chooser == "semantic" else None),
                 )
                 if retirement is not None and retirement.n_twins_dropped:
                     self.stats["storey_belief_twins_dropped"] = (
@@ -873,6 +876,50 @@ class ExplorationStrategy:
                 )
                 return None
         return surface
+
+    def _semantic_storey_mass(self, world: WorldView) -> Dict[int, float]:
+        """`{layer key: sum of b(x)}` over the mapped surfaces of each known
+        storey: affordance x affinity (Eq. 3 without proximity, inspections or
+        any target track) -- the semantic storey chooser's whole input.
+
+        The scene graph holds surfaces only for storeys the agent has stood on
+        (`rebuild_floor` runs for the current one), so a storey known only from
+        the prior map would weigh nothing and the chooser could never send the
+        agent there. Its surfaces are built once per episode, from the prior's
+        tracks on that storey, in a scratch copy of the graph (rooms left out:
+        b(x) does not read them); a storey the agent has stood on uses the live
+        graph."""
+        import copy
+
+        present = self._ground(world)
+        floors = getattr(world.scene_graph, "floors", {})
+        nodes: Dict[int, list] = {}
+        for node in getattr(world.scene_graph, "containers", {}).values():
+            key = int(getattr(node, "floor_id", getattr(node, "floor", 0)))
+            floor_y = float(getattr(floors.get(key), "height_y", 0.0))
+            nodes.setdefault(key, []).append((node, floor_y))
+        cache = self._semantic_cache
+        for key, (height, costmap) in (world.storeys or {}).items():
+            key = int(key)
+            if key in nodes or costmap is None:
+                continue
+            if key not in cache:
+                scratch = copy.copy(world.scene_graph)
+                scratch.rooms, scratch.objects, scratch.containers, scratch.floors = {}, [], {}, {}
+                scratch.rebuild_floor(np.zeros(costmap.grid.shape, dtype=np.int32), costmap,
+                                      world.object_layer, floor_key=key, floor_height=float(height))
+                cache[key] = [(n, float(height)) for n in scratch.containers.values()]
+            nodes[key] = cache[key]
+        mass: Dict[int, float] = {}
+        for key, items in nodes.items():
+            total = 0.0
+            for node, floor_y in items:
+                centre_xy = np.asarray(node.center, dtype=float)[list(PLANE)]
+                total += float(container_prior(world.target, node.label, float(node.top_h) - floor_y,
+                                               node.area_m2, centre_xy, affinity_source=self.affinity,
+                                               present=present))
+            mass[key] = total
+        return mass
 
     def _retirement(self, world: WorldView):
         """The candidate gate's verdicts for the storey readers, or None while

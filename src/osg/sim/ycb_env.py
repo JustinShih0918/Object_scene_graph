@@ -1088,6 +1088,12 @@ class YCBAuthoredNavEnv(HabitatObjectNavEnv):
         self._relocated_at = None
         self._relocated_in_view = None
         self._relocated_ids: List[int] = []
+        # The "objects that return" scenario (`ycb.return_after_absence`):
+        # where the target was put back, and when. None = it never was.
+        self._target_override: Optional[np.ndarray] = None
+        self._returned_at: Optional[int] = None
+        self._return_blocked: Optional[str] = None
+        self._return_summary: Optional[dict] = None
 
         observations = self.env.sim.get_observations_at()
         if observations is None:
@@ -1203,9 +1209,93 @@ class YCBAuthoredNavEnv(HabitatObjectNavEnv):
         return frame
 
     def _target_position(self) -> Optional[np.ndarray]:
+        if getattr(self, "_target_override", None) is not None:
+            return self._target_override
         info = (getattr(self.current_episode, "info", None) or {}).get("ycb", {})
         position = info.get("target_position")
         return None if position is None else np.asarray(position, dtype=float)
+
+    # ---------------------------------------------------------------- return
+
+    def prior_position(self) -> Optional[np.ndarray]:
+        """Where the pass-1 map saw the target (the static layout's pose)."""
+        info = (getattr(self.current_episode, "info", None) or {}).get("ycb", {})
+        position = info.get("prior_position")
+        return None if position is None else np.asarray(position, dtype=float)
+
+    def position_in_view(self, frame, position) -> bool:
+        """Is `position` visible from the current pose right now (frustum,
+        0.3-6 m, and the depth there within 0.5 m of it, so a wall in front does
+        not count)? `_target_in_view`'s test, for any point."""
+        position = np.asarray(position, dtype=float)
+        T_cw = frame.T_cw
+        p_cam = T_cw[:3, :3] @ position + T_cw[:3, 3]
+        z = float(p_cam[2])
+        if not (0.3 <= z <= 6.0):
+            return False
+        uvw = frame.intrinsics.K() @ p_cam
+        u, v = float(uvw[0] / z), float(uvw[1] / z)
+        h, w = frame.depth.shape
+        if not (0 <= u < w and 0 <= v < h):
+            return False
+        measured = float(frame.depth[int(v), int(u)])
+        return measured > 1e-3 and abs(measured - z) <= 0.5
+
+    def return_target(self, block_m: float = 0.25) -> bool:
+        """Put the episode's target back at its prior pose -- the "moved away
+        and back" scenario -- and score every later stop against that pose.
+
+        Only the target moves, with `apply_layout_transforms`' KINEMATIC switch
+        (a STATIC object ignores a new translation). Refused, and recorded as
+        blocked, when another placed object sits within `block_m` of the pose:
+        the after-layout may have put something on that anchor."""
+        import habitat_sim
+        import magnum as mn
+
+        if self._returned_at is not None or self._return_blocked is not None:
+            return False
+        info = (getattr(self.current_episode, "info", None) or {}).get("ycb", {})
+        prior = self.prior_position()
+        sid = info.get("target_semantic_id")
+        if prior is None or sid is None:
+            self._return_blocked = "no prior pose"
+            return False
+        rigid = None
+        for obj in self._active_objects:
+            try:
+                if int(obj.semantic_id) == int(sid):
+                    rigid = obj
+                    break
+            except (AttributeError, TypeError, ValueError):
+                continue
+        if rigid is None:
+            self._return_blocked = "target not placed"
+            return False
+        for obj in self._active_objects:
+            if obj is rigid:
+                continue
+            here = np.array([obj.translation.x, obj.translation.y, obj.translation.z])
+            if float(np.linalg.norm(here - prior)) < float(block_m):
+                self._return_blocked = f"occupied by {int(obj.semantic_id)}"
+                return False
+        rotation = None
+        for authored in (self._pair.before.objects if self._pair is not None else ()):
+            if int(authored.semantic_id) == int(sid):
+                rotation = authored.rotation
+                break
+        rigid.motion_type = habitat_sim.physics.MotionType.KINEMATIC
+        rigid.translation = mn.Vector3(*[float(x) for x in prior])
+        if rotation is not None:
+            rigid.rotation = mn.Quaternion(mn.Vector3(*rotation[:3]), rotation[3])
+        after = np.array([rigid.translation.x, rigid.translation.y, rigid.translation.z])
+        if float(np.linalg.norm(after - prior)) > 1e-3:
+            raise YCBLayoutError(f"returning {sid} did not take: asked for {prior.tolist()}, "
+                                 f"object reports {after.tolist()}")
+        self._target_override = prior
+        self._returned_at = int(self._frame_id)
+        if info.get("prior_floor_y") is not None:
+            self._object_rule.target_floor_y = float(info["prior_floor_y"])
+        return True
 
     def _record_stop(self) -> bool:
         target = self._target_position()
@@ -1302,6 +1392,14 @@ class YCBAuthoredNavEnv(HabitatObjectNavEnv):
                 # believe it is here", so the metric needs the old pose.
                 "origin_position": origin,
                 "destination_position": destination,
+            }
+        if getattr(self, "_return_summary", None) is not None:
+            meta["return"] = {
+                "step": self._returned_at,
+                "blocked": self._return_blocked,
+                "position": None if self._target_override is None
+                else [float(x) for x in self._target_override],
+                **self._return_summary,
             }
         if self._object_rule.enabled:
             target = self._target_position()

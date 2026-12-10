@@ -85,6 +85,11 @@ class PresenceConfig:
     # times in 500 steps. Two visits is the setting -- one arrival can end on a
     # bad heading or a consumed path, two is a decision.
     max_identity_rejections: int = 2
+    # ABLATION (Stage 2 planned test "bounded beats absorbing"): a track whose
+    # belief falls below `min_presence` is withdrawn for the rest of the episode
+    # and no later detection restores it (L_min = -inf plus permanent
+    # withdrawal). Off = the bounded filter every arm runs.
+    absorbing: bool = False
     # JSONL of expectation features per keyframe, for scripts/fit_recall_model.py.
     log_path: str = ""
 

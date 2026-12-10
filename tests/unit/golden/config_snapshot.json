@@ -339,6 +339,7 @@
   "exploration.storey_anchor_weight": 0.8,
   "exploration.storey_belief": false,
   "exploration.storey_block_m": 0.5,
+  "exploration.storey_chooser": "belief",
   "exploration.storey_cover_radius_m": 2.0,
   "exploration.storey_detect_prob": 0.85,
   "exploration.storey_hold_follows_candidacy": false,
@@ -594,6 +595,7 @@
   "scene_graph.min_det_score": 0.35,
   "scene_graph.min_obs_for_refine": 3,
   "scene_graph.min_room_cells": 60,
+  "scene_graph.presence.absorbing": false,
   "scene_graph.presence.depth_tol_m": 0.15,
   "scene_graph.presence.enabled": false,
   "scene_graph.presence.img_inside_frac": 0.5,
@@ -726,6 +728,9 @@
     "downward"
   ],
   "ycb.relocation_floor_tolerance_m": 0.5,
+  "ycb.return_after_absence": false,
+  "ycb.return_block_m": 0.25,
+  "ycb.return_track_radius_m": 1.0,
   "ycb.scenes": [
     "*"
   ],

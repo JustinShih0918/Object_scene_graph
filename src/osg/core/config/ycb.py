@@ -106,6 +106,17 @@ class YCBAuthoredConfig:
     # If the visibility condition never comes true, relocate anyway this many
     # steps later, rather than silently turning the episode into a static one.
     relocate_deadline_steps: int = 120
+    # Stage 2 scenario "objects that return" (sim/ycb_env.py `return_target`,
+    # eval/return_scenario.py). On a relocation episode the target starts where
+    # it was MOVED to; once every prior-map target track within
+    # `return_track_radius_m` of its remembered pose has been given up by the
+    # agent (presence below the candidacy bar, or withdrawn by identity) and
+    # that pose is out of view, the object is put back there and scored there.
+    # Off = the benchmark as measured.
+    return_after_absence: bool = False
+    return_track_radius_m: float = 1.0
+    # Refused (and recorded) when another placed object sits this close.
+    return_block_m: float = 0.25
     # Two-pass benchmark (docs/history/DYNAMIC_SCENES.md, Phase 2). Pass 1 explores the
     # STATIC layout and writes one snapshot per scene to `map_out`; pass 2 runs
     # the moved layout and starts from `map_in`, so the map the agent navigates

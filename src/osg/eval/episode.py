@@ -72,6 +72,13 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
         revived = revive_prior_target(cfg, agent, target)
         if revived:
             outcome.map_note["revived"] = revived
+    if str(getattr(cfg.exploration, "storey_chooser", "belief")) == "oracle":
+        # The privileged storey ceiling (Stage 2): the belief is told the
+        # object's height and nothing else.
+        _sb = getattr(getattr(agent, "exploration", None), "storey_belief", None)
+        _tp = authored_episode_metadata(episode).get("target_position")
+        if _sb is not None and _tp is not None:
+            _sb.oracle_y = float(_tp[1])
     gate = getattr(agent, "stop_gate", None)
     if gate is not None:
         # Before vet_prior, so the pass-1 crops it judges are written too.
@@ -128,6 +135,11 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
     agent.on_keyframe_detections = (
         lambda f, dets: outcome.gt_view.observe_keyframe(f, dets, target))
 
+    returner = None
+    if bool(getattr(cfg.ycb, "return_after_absence", False)) and hasattr(env, "return_target"):
+        from .return_scenario import ReturnTrigger
+        returner = ReturnTrigger(cfg, env, target)
+
     t0 = time.time()
     while not env.episode_over:
         outcome.gt_view.observe(frame)
@@ -172,8 +184,12 @@ def run_episode(cfg, env, agent, episode, target, frame, detector, debug=None) -
         if debug is not None:
             debug.write(frame, agent, target, detector)
         frame = env.step(action)
+        if returner is not None:
+            returner.step(agent, frame, outcome.steps)
         outcome.trajectory.append(frame.camera_position[list(PLANE)])
         outcome.trajectory_y.append(float(frame.camera_position[HEIGHT_AXIS]) - cam_h)
         outcome.steps += 1
     outcome.wall_time_s = round(time.time() - t0, 1)
+    if returner is not None:
+        env._return_summary = returner.summary()
     return outcome

@@ -128,6 +128,9 @@ def _algorithm_fingerprint(cfg) -> dict:
         # PresenceConfig is not otherwise fingerprinted; this one changes what the
         # agent believes on load.
         "revive_prior_target": bool(getattr(cfg.scene_graph.presence, "revive_prior_target", False)),
+        # Stage 2 ablations, outside the fingerprinted groups.
+        "presence_absorbing": bool(getattr(cfg.scene_graph.presence, "absorbing", False)),
+        "return_after_absence": bool(getattr(cfg.ycb, "return_after_absence", False)),
         "revive_prior_target_log_odds": float(
             getattr(cfg.scene_graph.presence, "revive_prior_target_log_odds", 0.0)),
         # FloorConfig is not otherwise fingerprinted. These three are the
@@ -292,7 +295,7 @@ def run_eval(cfg) -> dict:
             # "verify_stop_gate_vet_oracle"
             # "storey_belief" "storey_anchor_weight" "storey_detect_prob" "storey_switch_ratio"
             # "storey_cover_radius_m" "storey_block_m" "storey_rejection_discount"
-            # "storey_hold_follows_candidacy" "storey_log_tracks"
+            # "storey_hold_follows_candidacy" "storey_log_tracks" "storey_chooser"
             # "climb_route" "climb_route_start_m" "climb_route_lookahead_m"
             # "climb_route_deadband_deg" "climb_route_replan_steps" "climb_route_stall_steps"
             # "climb_route_min_gain_m" "climb_route_start_gain_m" "climb_route_probe_steps"

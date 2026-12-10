@@ -58,6 +58,17 @@ class StoreyBelief:
         self.cfg = cfg
         self.new_level_m = float(new_level_m)
         self.stats = stats
+        # `exploration.storey_chooser` (Stage 2 planned tests): "belief" is the
+        # evidence term below; "semantic" swaps ONLY the anchor term for the
+        # storey's affinity mass (the surfaces' prior, peak-normalised over the
+        # storeys), coverage and the switch rule unchanged; "oracle" is a
+        # privileged ceiling that puts all belief on the true storey, read off
+        # `oracle_y` (the object's height, set by the harness).
+        self.chooser = str(getattr(cfg, "storey_chooser", "belief") or "belief")
+        if self.chooser not in ("belief", "semantic", "oracle"):
+            raise ValueError(f"exploration.storey_chooser must be belief, semantic or oracle, "
+                             f"got {self.chooser!r}")
+        self.oracle_y: Optional[float] = None
         self.reset()
 
     def reset(self) -> None:
@@ -135,10 +146,13 @@ class StoreyBelief:
 
     # ----------------------------------------------------------- posterior
 
-    def posterior(self, layers, tracks: Iterable[Tuple[float, float]], current_key: int) -> dict:
+    def posterior(self, layers, tracks: Iterable[Tuple[float, float]], current_key: int,
+                  semantic: Optional[Dict[int, float]] = None) -> dict:
         """The belief, and everything it was computed from.
 
         `tracks` are `(centre_y, presence)` of the target-labelled tracks.
+        `semantic` is `{layer key: affinity mass}`, read only by the
+        "semantic" chooser.
         """
         storeys, rep, free = self.storeys(layers)
         anchor_miss = {k: 1.0 for k in storeys}
@@ -146,6 +160,26 @@ class StoreyBelief:
             k = self.storey_of_height(y, storeys)
             anchor_miss[k] *= 1.0 - float(np.clip(p, 0.0, 1.0))
         anchor = {k: 1.0 - v for k, v in anchor_miss.items()}
+        mass = None
+        if self.chooser == "semantic":
+            mass = {k: 0.0 for k in storeys}
+            for key, m in (semantic or {}).items():
+                head = rep.get(int(key))
+                if head is not None:
+                    mass[head] += float(m)
+            peak = max(mass.values()) if mass else 0.0
+            anchor = {k: (mass[k] / peak if peak > 0.0 else 0.0) for k in storeys}
+        if self.chooser == "oracle" and self.oracle_y is not None and storeys:
+            truth = self.storey_of_height(float(self.oracle_y), storeys)
+            P = {k: (1.0 if k == truth else 0.0) for k in storeys}
+            return {
+                "P": P,
+                "anchor": dict(P),
+                "cover": {k: 0.0 for k in storeys},
+                "storeys": storeys,
+                "current": rep.get(int(current_key), int(current_key)),
+                "mass": None,
+            }
         covered = {k: set() for k in storeys}
         for key, blocks in self._covered.items():
             head = rep.get(int(key))
@@ -166,10 +200,12 @@ class StoreyBelief:
             "cover": cover,
             "storeys": storeys,
             "current": rep.get(int(current_key), int(current_key)),
+            "mass": mass,
         }
 
     def decide(self, step: int, layers, tracks, current_key: int,
-               detail: Optional[list] = None) -> Optional[int]:
+               detail: Optional[list] = None,
+               semantic: Optional[Dict[int, float]] = None) -> Optional[int]:
         """The LAYER KEY of the storey to ask for, or None to stay here.
 
         Asks once another storey's belief reaches `switch_ratio` times this
@@ -180,7 +216,7 @@ class StoreyBelief:
         `detail` (`target_tracks(..., detail=)`) is logged beside the round,
         and a change in it logs a round too; it is never read.
         """
-        post = self.posterior(layers, tracks, current_key)
+        post = self.posterior(layers, tracks, current_key, semantic=semantic)
         P, here = post["P"], post["current"]
         others = [k for k in P if k != here]
         choice = None
@@ -214,6 +250,8 @@ class StoreyBelief:
                 "cover": {str(k): round(float(v), 3) for k, v in post["cover"].items()},
                 "height": {str(k): round(float(v), 2) for k, v in post["storeys"].items()},
             })
+            if post.get("mass") is not None:
+                self.log[-1]["mass"] = {str(k): round(float(v), 3) for k, v in post["mass"].items()}
             if detail is not None:
                 self.log[-1]["tracks"] = detail
         return choice
