@@ -133,6 +133,7 @@ class PresenceFilter:
         absorb_below_p: float = 0.45,
         visibility_gate: bool = True,
         freeze_misses: bool = False,
+        miss_is_final: bool = False,
     ) -> None:
         self.recall = recall or RecallModel()
         self.q = float(q_false_alarm)
@@ -176,20 +177,37 @@ class PresenceFilter:
         # `apply_reading` are unaffected. Off, nothing below changes.
         self.freeze_misses = bool(freeze_misses)
         self.n_frozen = 0
+        # The "miss is final" ablation (`scene_graph.presence.miss_is_final`,
+        # advisor 1.3(b)): the robot's FIRST own miss on a track -- a keyframe
+        # that expected it (E=1) and saw nothing (Z=0), or the arrival check
+        # (verification/absence.py) finding nothing -- withdraws it for the
+        # episode, held at the floor and deaf to every later reading. Other
+        # readings (appearance verdicts, failed stops) act as always but do not
+        # withdraw. Detections still associate to a withdrawn track, so its
+        # place stays excluded (n_withdrawn_seen counts them). Off, nothing changes.
+        self.miss_is_final = bool(miss_is_final)
+        self.n_withdrawn_seen = 0
         self.n_expected = 0
         self.n_negative = 0
         self.n_positive = 0
 
     def _absorbed(self, state: PresenceState) -> bool:
         """True when `state` is (or has just become) withdrawn."""
-        if not self.absorbing:
+        if not (self.absorbing or self.miss_is_final):
             return False
-        if not state.withdrawn and state.p < self.absorb_below_p:
+        if self.absorbing and not state.withdrawn and state.p < self.absorb_below_p:
             state.withdrawn = True
             self.n_withdrawn += 1
         if state.withdrawn:
             state.log_odds = -self.l_clamp
         return state.withdrawn
+
+    def withdraw(self, state: PresenceState) -> None:
+        """Withdraw `state` for the rest of the episode (`miss_is_final`)."""
+        if not state.withdrawn:
+            state.withdrawn = True
+            self.n_withdrawn += 1
+        state.log_odds = -self.l_clamp
 
     # ------------------------------------------------------------- geometry
 
@@ -379,6 +397,8 @@ class PresenceFilter:
         for track, proj in projections:
             state = track.presence
             if self._absorbed(state):
+                if self.miss_is_final and track.id in seen:
+                    self.n_withdrawn_seen += 1
                 continue
             exp = self.expectation(track, frame, ellipse=proj)
             detected = track.id in seen
@@ -399,6 +419,8 @@ class PresenceFilter:
                 state.last_absent_kf = frame.frame_id
                 state.n_missed += 1
                 self.n_negative += 1
+                if self.miss_is_final:
+                    self.withdraw(state)
             state.log_odds = float(
                 np.clip(state.log_odds, -self.l_clamp, self.l_clamp_pos)
             )

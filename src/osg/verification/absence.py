@@ -108,6 +108,11 @@ class AbsenceSensor:
                 return None
 
         p = presence_filter.apply_reading(track, False, recall)
+        if getattr(presence_filter, "miss_is_final", False):
+            # `scene_graph.presence.miss_is_final`: the arrival finding nothing
+            # is the robot's own miss, so it withdraws the track for the episode.
+            presence_filter.withdraw(track.presence)
+            p = track.presence.p
         # The agent went there and the sensors said no. Whatever happens to the
         # belief from here, the premise "it is where I left it" has been tested
         # and failed once.

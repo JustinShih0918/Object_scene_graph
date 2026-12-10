@@ -493,3 +493,37 @@ def test_frozen_misses_still_take_an_appearance_verdict():
     tr, pf = track(), filt(freeze_misses=True)
     before = tr.presence.p
     assert pf.apply_reading(tr, False, recall=0.8) < before
+
+
+# ------------------------ advisor 1.3(b): scene_graph.presence.miss_is_final=true
+
+
+def test_first_own_miss_withdraws_the_track_for_the_episode():
+    tr, f, pf = track(), frame(5.0), filt(miss_is_final=True)
+    pf.update([tr], f, [])
+    assert tr.presence.withdrawn and tr.presence.log_odds == -pf.l_clamp
+    assert pf.n_withdrawn == 1 and tr.presence.n_missed == 1
+
+
+def test_a_withdrawn_track_ignores_sightings_and_readings_but_counts_them():
+    tr, pf = track(), filt(miss_is_final=True)
+    pf.update([tr], frame(5.0), [])
+    f = frame(2.0)
+    pf.update([tr], f, [detection_over(tr, f)])
+    assert tr.presence.log_odds == -pf.l_clamp and pf.n_withdrawn_seen == 1
+    assert pf.apply_reading(tr, True, recall=0.8) == tr.presence.p
+    assert pf.n_withdrawn == 1
+
+
+def test_other_readings_lower_but_never_withdraw():
+    tr, pf = track(), filt(miss_is_final=True)
+    before = tr.presence.p
+    assert pf.apply_reading(tr, False, recall=0.8) < before
+    assert not tr.presence.withdrawn and pf.n_withdrawn == 0
+
+
+def test_miss_is_final_off_changes_nothing():
+    a, b, f = track(), track(), frame(5.0)
+    filt().update([a], f, [])
+    filt(miss_is_final=False).update([b], f, [])
+    assert a.presence.log_odds == b.presence.log_odds and not b.presence.withdrawn

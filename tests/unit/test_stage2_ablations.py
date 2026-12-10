@@ -371,3 +371,19 @@ def test_frozen_misses_take_no_reading_on_arrival():
     assert stats == {"absence_frozen": 1}
     verdict = sensor.observe(t, "bowl", None, PresenceFilter(), 0, "test")
     assert verdict is not None and t.absence_arrivals == 1 and t.presence.log_odds < 1.5
+
+
+# ---------------------------------- advisor 1.3(b): an empty arrival is final
+
+def test_an_empty_arrival_withdraws_under_miss_is_final():
+    from osg.verification.absence import AbsenceSensor
+
+    cfg = SimpleNamespace(verification=SimpleNamespace(
+        absence_on_arrival=True, absence_max_range_m=0.0, detector_absence_recall=0.8,
+        absence_requires_expectation=False, abandon_below_p=0.45))
+    sensor = AbsenceSensor(cfg, profiler=None, stats={})
+    t = SimpleNamespace(presence=PresenceState(log_odds=3.0), absence_arrivals=0, identity_rejections=0)
+    pf = PresenceFilter(miss_is_final=True)
+    verdict = sensor.observe(t, "bowl", None, pf, 0, "test")
+    assert t.presence.withdrawn and t.presence.log_odds == -pf.l_clamp
+    assert verdict is not None and verdict.abandon and pf.n_withdrawn == 1

@@ -1172,8 +1172,10 @@ class NavAgent:
             self.stats["presence_expected"] = pf.n_expected
             self.stats["presence_negative"] = pf.n_negative
             self.stats["presence_positive"] = pf.n_positive
-            if pf.absorbing:
+            if pf.absorbing or getattr(pf, "miss_is_final", False):
                 self.stats["presence_withdrawn"] = pf.n_withdrawn
+            if getattr(pf, "miss_is_final", False):
+                self.stats["presence_withdrawn_seen"] = pf.n_withdrawn_seen
             if getattr(pf, "freeze_misses", False):
                 self.stats["presence_frozen"] = pf.n_frozen
             self.stats["presence_disbelieved"] = sum(

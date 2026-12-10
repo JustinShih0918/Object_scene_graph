@@ -105,6 +105,13 @@ class PresenceConfig:
     # HM isolates "own misses lower presence"; presence.enabled=false (H)
     # switches all of those off at once. False = every arm as measured.
     freeze_misses: bool = False
+    # ABLATION (advisor 1.3(b), "a miss is final"): the robot's FIRST own miss on
+    # a track (a keyframe with E=1, Z=0, or the arrival absence check finding
+    # nothing) withdraws it for the episode -- held at -l_clamp, deaf to every
+    # later reading; detections there still associate to it, so the place stays
+    # excluded. Appearance verdicts and failed stops act as always and do not
+    # withdraw. Unlike `absorbing` there is no threshold. False = every arm as measured.
+    miss_is_final: bool = False
     # JSONL of expectation features per keyframe, for scripts/fit_recall_model.py.
     log_path: str = ""
 
