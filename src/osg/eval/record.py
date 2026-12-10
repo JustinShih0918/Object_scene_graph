@@ -249,6 +249,7 @@ def build_episode_record(
         "attempts_used": outcome.attempts_used,
         "attempt_log": outcome.attempt_log,
         "presence_events": getattr(agent, "presence_events", []),
+        "presence_crossings": getattr(agent, "presence_crossings", []),
         "search_log_events": getattr(agent, "search_log_events", []),
         # Each change in the storey belief: per storey its belief, the anchor
         # mass and the coverage behind it, and the storey asked for.

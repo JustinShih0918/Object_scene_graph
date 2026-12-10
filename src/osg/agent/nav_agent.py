@@ -451,6 +451,10 @@ class NavAgent:
         # committed to a goal. Belief latency and stale-goal rate are computed
         # from these two logs plus the relocation step the env records.
         self.presence_events: List[dict] = []
+        # Logging only (advisor 12-05, 1.4): every crossing of the candidacy bar
+        # by a track with the target's label, checked once per keyframe.
+        self.presence_crossings: List[dict] = []
+        self._below_bar: dict = {}
         self.floor_llm_log: list = []
         self._disbelieved: set = set()
         self._stale_stop_used = False
@@ -1196,6 +1200,31 @@ class NavAgent:
                         "center": [float(v) for v in self.object_layer.center_of(track)],
                         "p": round(float(track.presence.p), 4),
                         "n_missed": int(track.presence.n_missed),
+                    }
+                )
+            # Logging only: reads presence, changes nothing. "start" is the state
+            # at a track's first check (a prior track reloaded below the bar, or
+            # a new track); "down" / "up" are later crossings of 0.45.
+            target_key = normalize_label(self.target)
+            for track in self.object_layer.tracks(include_blacklisted=True):
+                if normalize_label(getattr(track, "label", "")) != target_key:
+                    continue
+                p_now = float(track.presence.p)
+                below = p_now < 0.45
+                prev = self._below_bar.get(track.id)
+                self._below_bar[track.id] = below
+                if prev is not None and prev == below:
+                    continue
+                self.presence_crossings.append(
+                    {
+                        "step": int(self.step_count),
+                        "track_id": int(track.id),
+                        "center": [float(v) for v in self.object_layer.center_of(track)],
+                        "p": round(p_now, 4),
+                        "dir": "start" if prev is None else ("down" if below else "up"),
+                        "below": bool(below),
+                        "n_missed": int(track.presence.n_missed),
+                        "n_expected": int(track.presence.n_expected),
                     }
                 )
 

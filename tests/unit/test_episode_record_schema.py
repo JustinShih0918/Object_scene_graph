@@ -46,7 +46,7 @@ EXPECTED_KEYS = {
     "gt_frames_within_3m", "gt_kf_far_peripheral_detected", "gt_kf_in_view",
     "gt_mean_visible_fraction", "gt_min_range_any_m", "gt_min_range_m", "llm_calls", "llm_errors",
     "llm_last_error", "n_floors_seen", "n_stair_tracks", "portal_log", "floor_llm_log",
-    "presence_events", "prior_map", "prior_obstacle_map",
+    "presence_events", "presence_crossings", "prior_map", "prior_obstacle_map",
     "scene", "search_log_events", "spl",
     # SPL's inputs, so a recorded SPL can be audited from the file it lives
     # in. Their absence is how an SPL of 0.0 on a SUCCESSFUL episode survived
